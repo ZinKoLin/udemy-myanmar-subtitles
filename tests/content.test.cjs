@@ -26,7 +26,7 @@ async function page(options = {}) {
     getBoundingClientRect() { return { top: 0, left: 0, width: 640, height: 360, bottom: 360 }; }
   }
   const video = new Element('video');
-  Object.assign(video, { currentSrc: 'lecture.mp4', paused: false, currentTime: 0, textTracks: [{ language: 'en', kind: 'captions', mode: 'hidden', cues: [
+  Object.assign(video, { currentSrc: 'lecture.mp4', paused: false, currentTime: 0, textTracks: [{ language: 'en', kind: 'captions', mode: 'hidden', cues: options.trackCues || [
     { startTime: 0.125, endTime: 2, text: 'First' }, { startTime: 3, endTime: 5.75, text: 'Second' }
   ] }], pause() { this.paused = true; } });
   activeVideo = video;
@@ -34,9 +34,11 @@ async function page(options = {}) {
   const document = {
     documentElement: new Element('html'), createElement: tag => new Element(tag), createTextNode: text => ({ textContent: text }),
     addEventListener: (name, handler) => { documentEvents[name] = handler; },
-    querySelector: selector => options.preview && previewOpen && selector === '[role="dialog"] [data-purpose="media-player-container"]' ? previewPlayerNode : null, querySelectorAll: selector => selector === 'video' && activeVideo ? [activeVideo] : []
+    querySelector: selector => options.preview && previewOpen && selector === '[role="dialog"] [data-purpose="media-player-container"]' ? previewPlayerNode : null, querySelectorAll: selector => selector === 'video' && activeVideo ? [activeVideo] : selector.includes('data-module-args') && options.previewMetadata ? [{getAttribute:()=>JSON.stringify(options.previewMetadata)}] : []
   };
-  if (options.preview) { video.textTracks = []; video.currentSrc = 'blob:preview-one'; }
+  if (options.preview) { if (!options.previewLiveTrack) video.textTracks = []; video.currentSrc = 'blob:preview-one'; }
+  if (options.previewSource) video.currentSrc = options.previewSource;
+  if (options.previewHtmlTracks) video.querySelectorAll = selector => selector === 'track' ? options.previewHtmlTracks : [];
   if (options.coursera) {
     video.textTracks = [];
     video.querySelectorAll = () => [{ srclang: 'en', label: 'English', src: '/api/subtitleAssetProxy.v1/english?fileExtension=vtt' }];
@@ -69,6 +71,59 @@ async function page(options = {}) {
   };
 }
 
+test('late preview captions restart automatic discovery after the initial retry window without duplicate jobs',async()=>{
+  const app=await page({preview:true,autoTranslate:true});
+  await app.tick(2000);await app.tick(5100);await app.tick(5100);
+  assert.equal(app.requests.filter(r=>r.type==='WEB_START').length,0);
+  app.observeResources([{name:'https://vtt-cf.udemycdn.com/123/en_US/original.vtt',startTime:150}]);
+  await app.tick(1100);await app.tick(1100);await app.tick(1100);
+  assert.equal(app.requests.filter(r=>r.type==='WEB_START').length,1);
+  await app.tick(6000);assert.equal(app.requests.filter(r=>r.type==='WEB_START').length,1);
+});
+test('preview always fetches its full caption file instead of using the player live text track',async()=>{
+  const app=await page({preview:true,previewLiveTrack:true,resources:[{name:'https://vtt-cf.udemycdn.com/123/en_US/original.vtt',startTime:10}]});
+  app.find('Translate').handlers.click();await flush();
+  assert.equal(app.requests.filter(r=>r.type==='FETCH_CAPTION').length,1);
+  assert.equal(app.requests.filter(r=>r.type==='WEB_START').length,1);
+});
+test('preview never sends live-track fragments while its complete subtitle file is missing',async()=>{
+  const app=await page({preview:true,previewLiveTrack:true,autoTranslate:true});
+  await app.tick(2000);await app.tick(5100);await app.tick(5100);
+  assert.equal(app.requests.filter(r=>r.type==='WEB_START').length,0);
+  app.observeResources([{name:'https://vtt-cf.udemycdn.com/123/en_US/original.vtt',startTime:150}]);
+  await app.tick(1100);await app.tick(1100);await app.tick(1100);
+  const jobs=app.requests.filter(r=>r.type==='WEB_START');assert.equal(jobs.length,1);
+  assert.deepEqual(jobs[0].cues.map(c=>[c.start,c.end]),[[0.125,2],[3,5.75]]);
+  assert.equal(app.requests.filter(r=>r.type==='FETCH_CAPTION').length,1);
+});
+test('preview translates a full English HTML track before any VTT resource request occurs',async()=>{
+  const app=await page({preview:true,autoTranslate:true,previewHtmlTracks:[{srclang:'en_US',src:'https://vtt-cf.udemycdn.com/2026-file/english.vtt'}]});
+  await app.tick(2000);await app.tick();
+  assert.equal(app.requests.filter(r=>r.type==='WEB_START').length,1);
+  assert.equal(app.requests.filter(r=>r.type==='FETCH_CAPTION').length,1);
+});
+test('preview resolves caption metadata for the exact MP4 asset without caption resource history',async()=>{
+  const app=await page({preview:true,autoTranslate:true,previewSource:'https://mp4-c.udemycdn.com/mp4/45413096/uuid/WebHD_720p.mp4?Expires=1',previewMetadata:{assets:[{id:999,captions:[{locale_id:'en_US',url:'https://vtt-cf.udemycdn.com/999/en_US/other.vtt'}]},{id:45413096,captions:[{locale_id:'en_US',url:'https://vtt-cf.udemycdn.com/123/en_US/original.vtt'}]}]}});
+  await app.tick(2000);await app.tick();
+  const fetches=app.requests.filter(r=>r.type==='FETCH_CAPTION');assert.equal(fetches.length,1);assert.match(fetches[0].url,/123\/en_US/);
+  assert.equal(app.requests.filter(r=>r.type==='WEB_START').length,1);
+});
+test('preview captions reserve space above player controls even at the lowest saved position',async()=>{
+  const app=await page({preview:true,preferences:{verticalPosition:0},resources:[{name:'https://vtt-cf.udemycdn.com/123/en_US/original.vtt',startTime:10}]});
+  app.find('Translate').handlers.click();await flush();app.setState('done');await app.poll();
+  app.video.currentTime=3;app.interval();
+  const overlay=app.nodes.find(n=>n.shadowRoot?.children.some(c=>c.className==='box'));
+  assert.equal(overlay.style.top,'304px');assert.equal(overlay.style.display,'block');
+});
+test('joined sentences remain visible across inner cue boundaries and Burmese export uses exact outer times',async()=>{
+  const app=await page({trackCues:[{startTime:0.125,endTime:2,text:'Hello,'},{startTime:2,endTime:5.75,text:'world.'}]});
+  app.find('Translate').handlers.click();await flush();app.setState('done');await app.poll();
+  app.video.currentTime=1;app.interval();assert.equal(app.nodes.find(n=>n.className==='burmese').textContent,'ပထမ ဒုတိယ');
+  app.video.currentTime=3;app.interval();assert.equal(app.nodes.find(n=>n.className==='burmese').textContent,'ပထမ ဒုတိယ');
+  app.find('မြန်မာ SRT').handlers.click();
+  const exported=core.parseSubtitles(await app.downloads[0].text());
+  assert.deepEqual(exported,[{start:0.125,end:5.75,text:'ပထမ ဒုတိယ'}]);
+});
 test('dragging the launcher saves its location without opening settings, restores it and clamps offscreen positions', async () => {
   const app = await page();
   const launcher = app.nodes.find(n => n.id === 'launcher');

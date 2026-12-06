@@ -1,5 +1,69 @@
 (function (root) {
   'use strict';
+  function createEnglishCaptionSetup() {
+    let state = { key: '', done: false, actions: 0, nextAt: 0, opener: null };
+    const visible = node => node && (!node.getClientRects || node.getClientRects().length > 0);
+    const label = node => (node.getAttribute?.('aria-label') || node.textContent || '').trim();
+    return {
+      step({ player, document: doc, key, now }) {
+        if (!player) return false;
+        if (state.key !== key) state = { key, done: false, actions: 0, nextAt: 0, opener: null };
+        if (state.done) return false;
+        if (now < state.nextAt) return true;
+        const choices = Array.from(doc.querySelectorAll('[role="menuitemradio"]')).filter(visible);
+        const english = choices.find(n => /^English(?:\s|$)/i.test(label(n)));
+        if (english) {
+          if (english.getAttribute('aria-checked') !== 'true') english.click();
+          state.done = true;
+          if (state.opener?.isConnected !== false && Array.from(doc.querySelectorAll('[role="menuitemradio"]')).some(visible)) state.opener?.click();
+          return false;
+        }
+        if (choices.length || state.actions >= 6) { state.done = true; return false; }
+        const captions = Array.from(doc.querySelectorAll('[role="menuitem"]')).find(n => visible(n) && /^Captions$/i.test(label(n)));
+        if (captions) captions.click();
+        else {
+          const buttons = Array.from(player.querySelectorAll?.('button') || []).filter(visible);
+          const opener = buttons.find(n => /^Captions$/i.test(label(n))) || buttons.find(n => /^More$/i.test(label(n)));
+          if (!opener) return false;
+          if (!state.opener) { state.opener = opener; opener.click(); }
+        }
+        state.actions++; state.nextAt = now + 400;
+        return true;
+      }
+    };
+  }
+  function englishCaptionUrl(caption) {
+    const language = caption?.locale_id || caption?.language || caption?.srclang || '';
+    if (!/^en(?:[_-]|$)/i.test(language) && !/^English(?:\s|$)/i.test(caption?.label || '')) return '';
+    try {
+      const url = new URL(caption.url || caption.src);
+      return url.protocol === 'https:' && !url.username && !url.password && !url.port && url.hostname.endsWith('.udemycdn.com') && /\.(?:vtt|srt)$/i.test(url.pathname) ? url.href : '';
+    } catch { return ''; }
+  }
+  function mediaAssetId(source) {
+    try {
+      const url = new URL(source);
+      return url.protocol === 'https:' && !url.username && !url.password && !url.port && url.hostname.endsWith('.udemycdn.com') ? url.pathname.match(/^\/mp4\/(\d+)\//)?.[1] || '' : '';
+    } catch { return ''; }
+  }
+  function metadataCaption(raw, source) {
+    const id = mediaAssetId(source);
+    if (!id || (typeof raw === 'string' && raw.length > 1000000)) return '';
+    let root;
+    try { root = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch { return ''; }
+    const queue = [root], visited = new Set();
+    for (let n = 0; n < queue.length && n < 5000; n++) {
+      const node = queue[n];
+      if (!node || typeof node !== 'object' || visited.has(node)) continue;
+      visited.add(node);
+      if ((String(node.id) === id || String(node.asset_id) === id) && Array.isArray(node.captions)) {
+        const choices = node.captions.map(englishCaptionUrl).filter(Boolean);
+        if (choices.length) return choices[0];
+      }
+      for (const child of Object.values(node)) if (child && typeof child === 'object' && queue.length < 5000) queue.push(child);
+    }
+    return '';
+  }
   function captionResource(entry) {
     try {
       const url = new URL(entry.name);
@@ -53,7 +117,7 @@
       }
     };
   }
-  const api = { captionResource, create };
+  const api = { captionResource, create, englishCaptionUrl, mediaAssetId, metadataCaption, createEnglishCaptionSetup };
   root.PreviewSubtitleSource = api;
   if (typeof module !== 'undefined') module.exports = api;
 })(globalThis);

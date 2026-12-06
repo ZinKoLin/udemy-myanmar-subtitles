@@ -8,6 +8,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 from pathlib import Path
 import sys
 import threading
@@ -19,6 +20,18 @@ sys.dont_write_bytecode = True  # Reuse the recap project without writing into i
 
 VOICES = ("shoon", "thazin", "ko-banyar", "htet-myat")
 PORT = 8766
+SPEECH_REVISION = 'letter-names-v2'
+LETTER_ALIASES = {'အက်စ်': 'S', 'အက်ဖ်': 'F', 'အိတ်ချ်': 'H', 'အယ်လ်': 'L', 'အိတ်စ်': 'X', 'အမ်': 'M', 'အန်': 'N', 'ဗီ': 'V', 'ကျူ': 'Q'}
+LETTER_PATTERN = re.compile(
+    r'(?<![A-Za-z0-9_\u1000-\u109f])(' + '|'.join(re.escape(x) for x in sorted(LETTER_ALIASES, key=len, reverse=True)) +
+    r')(?=$|[^\w\u1000-\u109f]|မှာ|ကို|နဲ့|တွင်|တို့|ဟာ|ရဲ့|တွေ|က|သည်|မှ|ပါ)'
+)
+
+
+def prepare_speech(text):
+    # Nara's Burmese G2P silently drops e.g. အက်စ်, အက်ဖ်, အယ်လ်.
+    # Isolated English letter names use its supported English phoneme frontend.
+    return LETTER_PATTERN.sub(lambda match: LETTER_ALIASES[match.group(1)], text)
 
 
 class SpeechCache:
@@ -70,6 +83,7 @@ class SpeechCache:
             raise ValueError("Speech text must contain 1–4000 characters.")
         if voice not in VOICES:
             raise ValueError("Unknown Nara voice.")
+        text = prepare_speech(text)
         key = hashlib.sha256(("nara-mini-v1|" + voice + "|" + text).encode()).hexdigest()
         dest = self.root / (key + ".wav")
         with self.lock:
@@ -146,7 +160,7 @@ def handler_for(cache, port=PORT):
             if self.path != "/health":
                 return self.respond(404, {"error": "Not found."})
             present = (cache.recap / "models/nara-mini-v1/synthesize.py").is_file()
-            self.respond(200, {"ok": present, "service": "udemy-nara", "voices": VOICES, "loaded": cache.engine is not None})
+            self.respond(200, {"ok": present, "service": "udemy-nara", "voices": VOICES, "loaded": cache.engine is not None, "speech_revision": SPEECH_REVISION})
 
         def do_POST(self):
             if not self.allowed():

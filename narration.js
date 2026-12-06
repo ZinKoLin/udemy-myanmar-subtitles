@@ -1,19 +1,22 @@
 (function(root) {
-  // Presentation/narration only: original cues stay intact for SRT export/cache.
+  // Original cues remain intact for translation/cache and English SRT export.
   function groupCues(cues, texts) {
     const grouped = [], translated = new Map();
     for (let i = 0; i < cues.length;) {
       const first = cues[i], parts = [texts.get(i) || ''];
       let last = i, end = first.end;
-      while (last + 1 < cues.length && parts.length < 4) {
+      while (last + 1 < cues.length && parts.length < 6) {
         const next = cues[last + 1], nextText = texts.get(last + 1) || '';
         const span = end - first.start;
-        // A full stop is a stronger boundary than a fixed six-second target.
-        if (span >= 10 || /[။!?]\s*$/.test(parts.at(-1))) break;
+        // The source sentence is authoritative: a translation can add a full
+        // stop to a fragment even when the original sentence continues.
+        const source = String(cues[last].text || '').trim();
+        const ended = /[A-Za-z]/.test(source) ? /[.!?]["'\u2019\u201d)\]]*\s*$/.test(source) : /[။!?]\s*$/.test(parts.at(-1));
+        if (span >= 16 || (span >= 3.5 && ended)) break;
         // Never bridge silence, overlaps, transcript-only cues, or a long next cue.
         if (first.transcript || next.transcript || next.start < end || next.start - end > 0.45 ||
-            next.end - first.start > 12 || !nextText ||
-            parts.join(' ').length + nextText.length + 1 > 320) break;
+            next.end - first.start > 16 || !nextText ||
+            parts.join(' ').length + nextText.length + 1 > 480) break;
         parts.push(nextText); end = next.end; last++;
       }
       grouped.push({ ...first, end, firstIndex: i, lastIndex: last, weights: parts.map(x => Math.max(1, x.length)) });
@@ -42,15 +45,22 @@
     return pages[held ? pages.length - 1 : Math.min(pages.length - 1, Math.floor(progress * pages.length))];
   }
   function pronounce(text, dictionary) {
+    const abbreviations = new Set('IT AWS API EC2 EBS ECS EKS EGS S3 IAM VPC RDS SDK CLI CPU GPU RAM URL HTTP HTTPS JSON DNS IP MFA ASG ELB ALB NLB SSH SSL TLS TCP UDP CIDR NAT AZ AMI EFS FSx SQS SNS SES ACM ARN TTL KMS SQL'.toLowerCase().split(' '));
+    const names = { A:'အေ', B:'ဘီ', C:'စီ', D:'ဒီ', E:'အီး', F:'အက်ဖ်', G:'ဂျီ', H:'အိတ်ချ်', I:'အိုင်', J:'ဂျေ', K:'ကေ', L:'အယ်လ်', M:'အမ်', N:'အန်', O:'အို', P:'ပီ', Q:'ကျူ', R:'အာ', S:'အက်စ်', T:'တီ', U:'ယူ', V:'ဗီ', W:'ဒဗလျူ', X:'အိတ်စ်', Y:'ဝိုင်', Z:'ဇက်', 0:'ဇီးရိုး', 1:'ဝမ်း', 2:'တူး', 3:'သရီး', 4:'ဖိုး', 5:'ဖိုက်ဗ်', 6:'ဆစ်စ်', 7:'ဆဲဗင်း', 8:'အိတ်', 9:'နိုင်း' };
     const entries = String(dictionary || '').split(/\r?\n/).slice(0, 30).map(line => {
       const at = line.indexOf('='); return at > 0 ? [line.slice(0, at).trim(), line.slice(at + 1).trim()] : [];
     }).filter(([key, value]) => key && value && key.length <= 80 && value.length <= 160);
-    if (!entries.length) return text;
     const values = new Map(entries.map(([key, value]) => [key.toLowerCase(), value]));
-    const pattern = [...values.keys()].sort((a,b) => b.length-a.length).map(key => key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+    const pattern = [...new Set([...values.keys(), ...abbreviations])].sort((a,b) => b.length-a.length).map(key => key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
     return text.replace(new RegExp(pattern, 'giu'), (match, offset, source) => {
       const before = Array.from(source.slice(0, offset)).at(-1) || '', after = Array.from(source.slice(offset + match.length))[0] || '';
-      return /[\p{L}\p{N}_]/u.test(before) || /[\p{L}\p{N}_]/u.test(after) ? match : values.get(match.toLowerCase());
+      // Burmese suffixes may touch an acronym (ITနယ်ပယ်); Latin words and
+      // identifiers must remain intact (itself, Pythonic, APIs).
+      if (/[\p{Script=Latin}\p{N}_]/u.test(before) || /[\p{Script=Latin}\p{N}_]/u.test(after)) return match;
+      const key = match.toLowerCase();
+      if (values.has(key)) return values.get(key); // Never rewrite custom output.
+      if (key === 'it' && match !== 'IT') return match; // Preserve the pronoun it/It.
+      return Array.from(match.toUpperCase(), letter => names[letter]).join(' ');
     });
   }
   function create({ request, makeAudio, disposeAudio, status, schedule = setTimeout, unschedule = clearTimeout }) {

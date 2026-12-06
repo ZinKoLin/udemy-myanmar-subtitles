@@ -14,7 +14,7 @@ function fixture(request = async()=>({ok:true,audio:'wav',seconds:4})) {
 }
 const enabled = {narrationEnabled:true,narrationVoice:'thazin',narrationMuteOriginal:true};
 test('short adjacent captions become one speech segment with exact outer timestamps and unchanged originals',()=>{
-  const original=[{start:0.12,end:1.5,text:'a'},{start:1.6,end:3,text:'b'},{start:3,end:6.2,text:'c'},{start:6.2,end:8,text:'d'}];
+  const original=[{start:0.12,end:1.5,text:'a'},{start:1.6,end:3,text:'b'},{start:3,end:6.2,text:'c.'},{start:6.2,end:8,text:'d'}];
   const snapshot=JSON.stringify(original), mm=new Map([[0,'ပထမ'],[1,'ဒုတိယ'],[2,'တတိယ။'],[3,'နောက်တစ်စု']]);
   const g=groupCues(original,mm);
   assert.equal(g.cues.length,2);assert.equal(g.cues[0].start,0.12);assert.equal(g.cues[0].end,6.2);
@@ -22,11 +22,11 @@ test('short adjacent captions become one speech segment with exact outer timesta
   assert.equal(JSON.stringify(original),snapshot);assert.equal(mm.size,4);
 });
 test('caption grouping respects silence, overlaps, sentence ends and readable text limits',()=>{
-  for(const next of [{start:2,end:3},{start:0.8,end:2},{start:1,end:13}]){
+  for(const next of [{start:2,end:3},{start:0.8,end:2},{start:1,end:17}]){
     assert.equal(groupCues([{start:0,end:1},next],new Map([[0,'က'],[1,'ခ']])).cues.length,2);
   }
   assert.equal(groupCues([{start:0,end:2},{start:2,end:4},{start:4,end:6}],new Map([[0,'က'],[1,'ပြီးပြီ။'],[2,'ခ']])).cues[0].end,4);
-  assert.equal(groupCues([{start:0,end:1},{start:1,end:2}],new Map([[0,'က'.repeat(200)],[1,'ခ'.repeat(200)]])).cues.length,2);
+  assert.equal(groupCues([{start:0,end:1},{start:1,end:2}],new Map([[0,'က'.repeat(300)],[1,'ခ'.repeat(300)]])).cues.length,2);
 });
 test('speech groups continue an unfinished long cue but stop at a complete sentence',()=>{
   const c=[{start:0,end:6},{start:6,end:7},{start:7,end:9},{start:9,end:11}];
@@ -34,6 +34,19 @@ test('speech groups continue an unfinished long cue but stop at a complete sente
   assert.equal(g.cues[0].end,9);assert.equal(g.cues[0].lastIndex,2);
   assert.equal(g.cues[1].start,9);
   assert.equal(groupCues(c,new Map([[0,'ပြီးပြီ။'],[1,'အလယ်'],[2,'ပြီးပြီ။'],[3,'အသစ်']])).cues[0].end,6);
+});
+test('source sentence continuity joins translated fragments even when each translation has a full stop',()=>{
+  const c=[{start:0,end:6,text:'This sentence continues with'},{start:6,end:7,text:'a short tail.'},{start:7,end:12,text:'A separate sentence.'}];
+  const m=new Map([[0,'ပထမအပိုင်း။'],[1,'ဆက်သောအပိုင်း။'],[2,'နောက်ဝါကျ။']]);
+  const g=groupCues(c,m);
+  assert.equal(g.cues.length,2);assert.equal(g.cues[0].start,0);assert.equal(g.cues[0].end,7);
+  assert.equal(g.texts.get(0),'ပထမအပိုင်း။ ဆက်သောအပိုင်း။');assert.equal(g.cues[1].start,7);
+  assert.deepEqual(g.cues.flatMap(x=>Array.from({length:x.lastIndex-x.firstIndex+1},(_,i)=>x.firstIndex+i)),[0,1,2]);
+});
+test('tiny greetings join the next complete sentence without changing the outer original timing',()=>{
+  const c=[{start:0.24,end:0.66,text:'Hello.'},{start:0.69,end:8.1,text:'Have you ever dreamed,'},{start:8.1,end:9.54,text:'but do not know where to start.'}];
+  const g=groupCues(c,new Map([[0,'မင်္ဂလာပါ။'],[1,'စိတ်ကူးဖူးပါသလား၊'],[2,'ဘယ်ကစရမလဲ။']]));
+  assert.equal(g.cues.length,1);assert.equal(g.cues[0].start,0.24);assert.equal(g.cues[0].end,9.54);
 });
 test('two-line pages retain every grapheme and select only the current cue page',()=>{
   const text='မြန်မာစာတန်းအရှည်ကို အချိန်အလိုက် အပြည့်အစုံပြသပါမည်။';
@@ -58,7 +71,20 @@ test('pronunciation changes only complete literal terms, once, and never modifie
   assert.equal(pronounce(original,dictionary),'ပိုင်သွန် ပိုင်သွန် Pythonic အေ ဒဗလျူ အက်စ် အေ ပီ အိုင် APIs စီ ပလပ် ပလပ်');
   assert.equal(original,'Python python Pythonic AWS API APIs C++');
   assert.equal(pronounce('AWS','AWS=API\nAPI=အေ ပီ အိုင်'),'API');
-  assert.equal(pronounce('AWS',''),'AWS');assert.equal(pronounce('AWS','AWS=$&'),'$&');
+  assert.equal(pronounce('AWS',''),'အေ ဒဗလျူ အက်စ်');assert.equal(pronounce('AWS','AWS=$&'),'$&');
+});
+test('technical abbreviations spell letters and digits while pronouns and ordinary words stay intact',()=>{
+  assert.equal(pronounce('IT Egs EBS EC2 S3 API',''),'အိုင် တီ အီး ဂျီ အက်စ် အီး ဘီ အက်စ် အီး စီ တူး အက်စ် သရီး အေ ပီ အိုင်');
+  assert.equal(pronounce('It is in IT; it itself benefits APIs and Pythonic code.',''),'It is in အိုင် တီ; it itself benefits APIs and Pythonic code.');
+  assert.equal(pronounce('ITနယ်ပယ်နဲ့ AWSမှာ APIကို သုံးတယ်။',''),'အိုင် တီနယ်ပယ်နဲ့ အေ ဒဗလျူ အက်စ်မှာ အေ ပီ အိုင်ကို သုံးတယ်။');
+  assert.equal(pronounce('IT EBS','IT=စိတ်ကြိုက်\nEBS=API'),'စိတ်ကြိုက် API');
+});
+test('speech requests use expanded abbreviations without changing original subtitle text',async()=>{
+  const f=fixture();f.voice.configure(enabled);
+  const original=new Map([[0,'IT နဲ့ Egs EC2']]);
+  f.voice.tick(f.video,[{start:0,end:2}],original);await flush();
+  assert.equal(f.requests[0].text,'အိုင် တီ နဲ့ အီး ဂျီ အက်စ် အီး စီ တူး');
+  assert.equal(original.get(0),'IT နဲ့ Egs EC2');
 });
 test('speed changes preserve current speech position and highlighting follows audio, never the video clock',async()=>{
   const f=fixture();f.voice.configure({...enabled,narrationRate:0.9});

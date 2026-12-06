@@ -5,8 +5,10 @@
   let preferences = SubtitleCore.preferences(), settingsReady = false, autoBusy = false, autoStarted = false, autoAttempts = 0, nextAutoAt = Date.now() + 1800, mediaSource = '';
   const isCoursera = ['coursera.org', 'www.coursera.org'].includes(location.hostname);
   let courseraFile = null;
-  let failedPreviewCaption = '', previewCaptionRefreshes = 0;
+  let failedPreviewCaption = '', previewCaptionRefreshes = 0, latePreviewWake = '', completePreviewFile = null;
   const previewSource = PreviewSubtitleSource.create();
+  const previewEnglishSetup = PreviewSubtitleSource.createEnglishCaptionSetup();
+  let previewMetadataScan = { at: 0, asset: '', url: '' };
   // Read only subtitle resource URLs the player already requested. No traffic
   // interception, media download, new host permission, or page-world bridge.
   previewSource.observe(performance.getEntriesByType('resource'));
@@ -207,7 +209,8 @@
   exportBurmese.addEventListener('click', () => {
     try {
       if (!cues.length || translations.size !== cues.length || cues.some((_, i) => !translations.get(i))) throw new Error('မြန်မာစာတန်း အပြည့်အစုံ အသင့်ဖြစ်မှ SRT ဒေါင်းလုဒ်လုပ်နိုင်ပါမည်။');
-      downloadSrt(cues.map((cue, i) => ({ ...cue, text: translations.get(i) })), 'my');
+      const joined = NaraNarration.groupCues(cues, translations);
+      downloadSrt(joined.cues.map((cue, i) => ({ ...cue, text: joined.texts.get(i) })), 'my');
     } catch (error) { status.textContent = error.message; }
   });
   const label = element('label', '', panel);
@@ -235,11 +238,12 @@
   narrationDictionary.setAttribute('aria-label', 'Nara pronunciation dictionary'); narrationDictionary.maxLength = 2000;
   narrationDictionary.rows = 4; narrationDictionary.style.cssText = 'width:100%;box-sizing:border-box;font:inherit;';
   element('small', 'တစ်ကြောင်းလျှင် Python=ပိုင်သွန် ပုံစံရေးပါ။ အသံကိုသာ ပြောင်းဖတ်ပြီး SRT စာသားမပြောင်းပါ။ သိမ်းရန် စာရေးကွက်အပြင်ကို နှိပ်ပါ။ အများဆုံး စကားလုံး ၃၀ ဖြစ်ပါသည်။', dictionaryDetails);
+  element('small', 'IT၊ Egs၊ EBS၊ EC2၊ AWS၊ API စသည့် အတိုကောက်များကို စာလုံးတစ်လုံးချင်း အလိုအလျောက် ဖတ်ပါသည်။ စကားလုံးစာရင်းတွင် ကိုယ်တိုင်ပြင်ထားလျှင် ထိုအသံထွက်ကို ဦးစားပေးပါသည်။', dictionaryDetails);
   const muteLabel = element('label', '', panel); muteLabel.style.display = 'block';
   const narrationMute = element('input', '', muteLabel); narrationMute.type = 'checkbox';
   narrationMute.setAttribute('aria-label', 'Mute original audio during Nara narration');
   muteLabel.append(document.createTextNode(' ဖတ်ပြနေစဉ် မူရင်းအသံပိတ်ရန်'));
-  element('small', 'Nara က ဝါကျဆုံးအမှတ်အလိုက် ပေါင်းဖတ်ပြီး နောက်အစုအသံကို ကြိုပြင်ပါသည်။ စာတန်းကို မူရင်းအချိန်အလိုက် နှစ်ကြောင်းစီ ပြပါသည်။ ဖတ်မပြီးသေးလျှင် ဗီဒီယိုခဏရပ်ပြီး အလိုအလျောက် ဆက်ပါသည်။', panel);
+  element('small', 'စာတန်းတိုများကို မူရင်းဝါကျအလိုက် ဆက်ပြပြီး Nara က တစ်ဆက်တည်းဖတ်ပါသည်။ စာရှည်လျှင် နှစ်ကြောင်းစီ ဆက်ပြပါသည်။ ဖတ်မပြီးသေးလျှင် ဗီဒီယိုခဏရပ်ပြီး အလိုအလျောက် ဆက်ပါသည်။', panel);
   const narrationStatus = element('p', '', panel); narrationStatus.setAttribute('role', 'status');
   const narrationMetrics = element('small', '', panel); narrationMetrics.setAttribute('aria-label', 'Nara waiting statistics');
   const narrator = NaraNarration.create({
@@ -295,7 +299,8 @@
   function positionCaption() {
     if (!video) return;
     const rect = video.getBoundingClientRect();
-    const bottom = Math.max(rect.top + Math.min(overlay.offsetHeight + 8, rect.height - 8), Math.min(rect.bottom - 8, rect.bottom - rect.height * preferences.verticalPosition / 100));
+    const controlInset = previewPlayer() ? Math.min(56, rect.height / 4) : 8;
+    const bottom = Math.max(rect.top + Math.min(overlay.offsetHeight + 8, rect.height - controlInset), Math.min(rect.bottom - controlInset, rect.bottom - rect.height * preferences.verticalPosition / 100));
     overlay.style.top = `${bottom}px`; overlay.style.transform = 'translateY(-100%)';
     const maxShift = Math.max(0, (rect.width - box.getBoundingClientRect().width) / 2 - 12);
     const shift = Math.max(-maxShift, Math.min(maxShift, rect.width * (preferences.horizontalPosition - 50) / 100));
@@ -384,7 +389,8 @@
   }, true);
   function reset() {
     courseraFile = null;
-    failedPreviewCaption = ''; previewCaptionRefreshes = 0;
+    failedPreviewCaption = ''; previewCaptionRefreshes = 0; latePreviewWake = ''; completePreviewFile = null;
+    previewMetadataScan = { at: 0, asset: '', url: '' };
     cancel(); restoreTrack(); cues = []; translations.clear(); clearReady(); imported = false; file.value = ''; fileName.textContent = 'No file selected.'; lastCaptionIndex = -1;
     autoStarted = false; autoAttempts = 0; nextAutoAt = Date.now() + 1800;
     status.textContent = 'New lecture — waiting for subtitles.';
@@ -402,14 +408,41 @@
   }, true);
   async function previewSubtitles() {
     if (!previewPlayer()) return [];
-    const url = previewSource.forSource(video.currentSrc);
+    const identity = mediaIdentity(video);
+    if (completePreviewFile?.identity === identity) return completePreviewFile.cues.slice();
+    const url = previewCaptionUrl();
     if (!url) return [];
     const reply = await chrome.runtime.sendMessage({ type: 'FETCH_CAPTION', url });
     if (!reply?.ok) { failedPreviewCaption = url; throw new Error(reply?.error || 'Preview မူရင်းစာတန်းဖိုင်ကို မရယူနိုင်ပါ။'); }
     failedPreviewCaption = '';
     const parsed = SubtitleCore.parseSubtitles(reply.text);
     if (!parsed.length) throw new Error('Preview စာတန်းဖိုင်ထဲတွင် timestamp ပါသော စာတန်းများ မတွေ့ပါ။');
+    if (identity !== mediaIdentity(video)) return [];
+    completePreviewFile = { identity, cues: parsed };
     return parsed;
+  }
+  function previewCaptionUrl() {
+    if (!previewPlayer()) return '';
+    // A track attached to this exact video is stronger evidence than page-wide
+    // resource history, and can exist before the player loads captions itself.
+    for (const track of video.querySelectorAll('track')) {
+      const url = PreviewSubtitleSource.englishCaptionUrl({ src: track.src, srclang: track.srclang, label: track.label });
+      if (url) return url;
+    }
+    const asset = PreviewSubtitleSource.mediaAssetId(video.currentSrc);
+    if (asset) {
+      if (previewMetadataScan.asset !== asset || Date.now() - previewMetadataScan.at >= 2000) {
+        previewMetadataScan = { at: Date.now(), asset, url: '' };
+        const nodes = Array.from(document.querySelectorAll('[data-module-args],script[type="application/json"]')).slice(0, 20);
+        for (const node of nodes) {
+          const raw = node.getAttribute?.('data-module-args') || node.textContent;
+          const url = PreviewSubtitleSource.metadataCaption(raw, video.currentSrc);
+          if (url) { previewMetadataScan.url = url; break; }
+        }
+      }
+      if (previewMetadataScan.url) return previewMetadataScan.url;
+    }
+    return previewSource.forSource(video.currentSrc);
   }
   async function courseraSubtitles() {
     if (!video) return [];
@@ -483,11 +516,14 @@
     if (!video) { status.textContent = 'Open a Udemy lecture video first.'; return; }
     if (running) return;
     const token = ++generation;
-    let found = isCoursera ? await courseraSubtitles() : readTrack();
-    if (!found.length && previewPlayer()) {
+    let found = [];
+    if (previewPlayer()) {
       status.textContent = 'Preview မူရင်းစာတန်းဖိုင်အပြည့် ရယူနေပါသည်…';
       found = await previewSubtitles();
-    }
+      // A live TextTrack/transcript can contain only the currently loaded cues.
+      // Wait for the complete preview file instead of translating that fragment.
+      if (!found.length) { if (token === generation) status.textContent = 'Preview စာတန်းဖိုင်အပြည့်ကို စောင့်နေပါသည်။ English captions ဖွင့်ထားပါ။ ဖိုင်ရလာလျှင် အလိုအလျောက် ဆက်လုပ်ပါမည်။'; return; }
+    } else found = isCoursera ? await courseraSubtitles() : readTrack();
     if (!found.length) {
       status.textContent = 'Finding English subtitles…';
       for (const track of video.querySelectorAll('track')) {
@@ -524,12 +560,12 @@
       if (!parsed.length) throw new Error('Coursera video ၏ English စာတန်း မရသေးပါ။ English captions ဖွင့်ပြီး ပြန်စမ်းပါ။');
       return parsed;
     }
-    if (cues.length && cues.every(c => Number.isFinite(c.start) && c.end > c.start)) return cues.slice();
-    if (previewPlayer()) {
+    if (previewPlayer() && !imported) {
       const parsed = await previewSubtitles();
       if (!parsed.length) throw new Error('Preview စာတန်းဖိုင် မရသေးပါ။ English captions ဖွင့်ပြီး Find subtitles ပြန်နှိပ်ပါ။');
       return parsed;
     }
+    if (cues.length && cues.every(c => Number.isFinite(c.start) && c.end > c.start)) return cues.slice();
     const lecture = location.pathname.match(/\/lecture\/(\d+)/)?.[1];
     const slug = location.pathname.match(/\/course\/([^/]+)/)?.[1];
     if (!lecture || !slug) throw new Error('Open a Udemy lecture or import its original SRT file.');
@@ -672,8 +708,17 @@
     if (englishChoice && englishChoice.getAttribute('aria-checked') !== 'true') englishChoice.click();
   }
   async function automaticTranslation() {
+    if (settingsReady && preferences.autoTranslate && !imported && !autoBusy && !running && !discovering && !cues.length && previewPlayer() && !previewCaptionUrl()) {
+      if (previewEnglishSetup.step({ player: previewPlayer(), document, key: mediaIdentity(video), now: Date.now() })) return;
+    }
+    if (settingsReady && preferences.autoTranslate && autoStarted && !autoBusy && !running && !discovering && !imported && !cues.length && !failedPreviewCaption && previewPlayer()) {
+      const available = previewCaptionUrl();
+      if (available && available !== latePreviewWake) {
+        latePreviewWake = available; autoStarted = false; autoAttempts = 0; nextAutoAt = Date.now() + 500;
+      }
+    }
     if (failedPreviewCaption && previewCaptionRefreshes < 1 && preferences.autoTranslate && !autoBusy && !running && !discovering && previewPlayer()) {
-      const refreshed = previewSource.forSource(video.currentSrc);
+      const refreshed = previewCaptionUrl();
       if (refreshed && refreshed !== failedPreviewCaption) {
         failedPreviewCaption = ''; previewCaptionRefreshes++;
         autoStarted = false; autoAttempts = 0; nextAutoAt = Date.now() + 500;
@@ -724,13 +769,14 @@
       groupedSource = cues; groupedGeneration = generation; groupedSize = translations.size;
     }
     const speechCues = captionGroups?.cues || cues, speechTexts = captionGroups?.texts || translations;
+    const displayCues = speechCues, displayTexts = speechTexts;
     narrator.tick(video, speechCues, speechTexts);
     const speechMetrics = narrator.metrics();
     const metricsText = preferences.narrationEnabled ? `အသံပြင်ဆင်ရန် စောင့်ရမှု ${speechMetrics.buffers} ကြိမ် / ${(speechMetrics.waitMs / 1000).toFixed(1)} စက္ကန့် · ဖတ်ပြီးရန် ရပ်ပေးမှု ${speechMetrics.holds} ကြိမ်` : '';
     if (narrationMetrics.textContent !== metricsText) narrationMetrics.textContent = metricsText;
     if (waitingForFullSrt && video && !video.paused) video.pause();
     if (!video || !visible) { overlay.style.display = 'none'; return; }
-    if (!cues.length && !imported && !running && Date.now() - lastScan > 2000) {
+    if (!cues.length && !imported && !running && !previewPlayer() && Date.now() - lastScan > 2000) {
       lastScan = Date.now(); const found = readTrack();
       if (found.length) { cues = found; status.textContent = `Found ${cues.length} English subtitle lines. Click Translate.`; }
     }
@@ -741,17 +787,17 @@
     if (!renderDirty && frame === lastRendered) return;
     renderDirty = false; lastRendered = frame;
     const time = video.currentTime;
-    const active = heldCaption >= 0 ? [speechCues[heldCaption].lastIndex ?? heldCaption] : [];
+    const active = heldCaption >= 0 ? [heldCaption] : [];
     // Include overlapping cues and remove captions during silent gaps and after seeking.
     if (heldCaption >= 0) {
-      // Keep the final source cue/page visible while speech finishes.
-    } else if (cues[0]?.transcript) {
+      // Keep the joined sentence's final page visible while speech finishes.
+    } else if (displayCues[0]?.transcript) {
       const index = transcriptIndex();
       if (index >= 0) active.push(index);
     } else {
-      for (let i = 0; i < cues.length; i++) {
-        if (cues[i].start > time) break;
-        if (time < cues[i].end) active.push(i);
+      for (let i = 0; i < displayCues.length; i++) {
+        if (displayCues[i].start > time) break;
+        if (time < displayCues[i].end) active.push(i);
       }
     }
     if (!active.length) { overlay.style.display = 'none'; return; }
@@ -762,7 +808,7 @@
     const rect = video.getBoundingClientRect();
     if (rect.width < 1 || rect.height < 1 || rect.bottom < 0 || rect.top > innerHeight) { overlay.style.display = 'none'; return; }
     overlay.style.display = 'block'; overlay.style.left = `${rect.left}px`; overlay.style.width = `${rect.width}px`;
-    const text = active.map(i => translations.get(i) || '').filter(Boolean).join('\n');
+    const text = active.map(i => displayTexts.get(i) || '').filter(Boolean).join('\n');
     if (!text) { overlay.style.display = 'none'; return; }
     const lineWidth = Math.max(40, (rect.width - 56) * 0.95);
     const nextPageKey = [text, lineWidth, preferences.fontSize].join(':');
@@ -772,10 +818,10 @@
         value => captionMeasure ? captionMeasure.measureText(value).width : Array.from(value).length * preferences.fontSize);
       pageKey = nextPageKey;
     }
-    const startTime = Math.min(...active.map(i => cues[i].start)), endTime = Math.max(...active.map(i => cues[i].end));
+    const startTime = Math.min(...active.map(i => displayCues[i].start)), endTime = Math.max(...active.map(i => displayCues[i].end));
     const pageText = NaraNarration.captionPage(captionPageList, time, startTime, endTime, heldCaption >= 0);
     if (burmese.textContent !== pageText) burmese.textContent = pageText;
-    burmese.style.color = active.includes(spokenCaption) ? '#a5f3d1' : preferences.fontColor;
+    burmese.style.color = spokenCaption >= 0 && active.some(i => spokenCaption >= (displayCues[i].firstIndex ?? i) && spokenCaption <= (displayCues[i].lastIndex ?? i)) ? '#a5f3d1' : preferences.fontColor;
     // Keep the whole caption inside the video, even at either end of the slider.
     positionCaption();
   }, 250);

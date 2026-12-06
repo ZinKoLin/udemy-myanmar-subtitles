@@ -11,7 +11,7 @@ import wave
 from http.server import ThreadingHTTPServer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from nara_bridge import SpeechCache, handler_for
+from nara_bridge import SpeechCache, handler_for, prepare_speech
 
 
 def wav_data():
@@ -23,6 +23,33 @@ def wav_data():
 
 
 class BridgeTests(unittest.TestCase):
+    def test_letter_names_use_supported_phonemes_without_changing_ordinary_words(self):
+        self.assertEqual(prepare_speech('အေ ဒဗလျူ အက်စ်'), 'အေ ဒဗလျူ S')
+        self.assertEqual(prepare_speech('အက်ဖ် အိတ်ချ် အယ်လ် အမ် အန် ဗီ ကျူ အိတ်စ်'), 'F H L M N V Q X')
+        self.assertEqual(prepare_speech('အက်စ်မှာ အက်စ်ကို'), 'Sမှာ Sကို')
+        self.assertEqual(prepare_speech('အမ်စတာဒမ် ကျူပင် အသက်စ်'), 'အမ်စတာဒမ် ကျူပင် အသက်စ်')
+
+    def test_unsupported_letter_cache_is_not_reused_and_engine_receives_the_final_s(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as folder:
+            cache = SpeechCache(folder, folder)
+            original = 'အေ ဒဗလျူ အက်စ်'
+            old_key = hashlib.sha256(('nara-mini-v1|thazin|' + original).encode()).hexdigest()
+            (Path(folder) / (old_key + '.wav')).write_bytes(wav_data())
+            calls = []
+            class FakeEngine:
+                _voices = {'thazin': True}
+                def generate_channel99_voice(self, text, voice):
+                    calls.append(text)
+                    output = cache.work / 'new.wav'
+                    output.write_bytes(wav_data())
+                    return str(output)
+            cache.engine = FakeEngine()
+            cache.speak(original, 'thazin')
+            cache.speak(original, 'thazin')
+            self.assertEqual(calls, ['အေ ဒဗလျူ S'])
+            self.assertEqual(original, 'အေ ဒဗလျူ အက်စ်')
+
     def test_cleanup_is_bounded_and_only_touches_its_audio_cache(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
