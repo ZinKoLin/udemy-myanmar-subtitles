@@ -4,14 +4,25 @@ const { parseSubtitles, validateTranslations } = require('../core.js');
 const { captionIndex } = require('../core.js');
 test('subtitle preferences clamp sizes and reject unsafe CSS values', () => {
   const { preferences } = require('../core.js');
-  assert.deepEqual(preferences(), { autoTranslate: true, fontSize: 26, fontColor: '#ffffff', verticalPosition: 20 });
-  assert.deepEqual(preferences({ autoTranslate: false, fontSize: 999, fontColor: '#ffe066' }), { autoTranslate: false, fontSize: 48, fontColor: '#ffe066', verticalPosition: 20 });
+  const speechDefaults = { narrationRate: 1, narrationHighlight: true, narrationDictionary: 'Python=ပိုင်သွန်\nAWS=အေ ဒဗလျူ အက်စ်\nAPI=အေ ပီ အိုင်' };
+  assert.deepEqual(preferences(), { autoTranslate: true, fontSize: 26, fontColor: '#ffffff', verticalPosition: 20, horizontalPosition: 50, narrationEnabled: false, narrationVoice: 'thazin', narrationMuteOriginal: true, ...speechDefaults });
+  assert.deepEqual(preferences({ autoTranslate: false, fontSize: 999, fontColor: '#ffe066' }), { autoTranslate: false, fontSize: 48, fontColor: '#ffe066', verticalPosition: 20, horizontalPosition: 50, narrationEnabled: false, narrationVoice: 'thazin', narrationMuteOriginal: true, ...speechDefaults });
+  assert.equal(preferences({narrationRate:9}).narrationRate,1);
+  assert.equal(preferences({narrationRate:'0.9'}).narrationRate,0.9);
+  assert.equal(preferences({narrationDictionary:''}).narrationDictionary,'');
+  assert.equal(preferences({narrationDictionary:'x'.repeat(3000)}).narrationDictionary.length,2000);
   assert.equal(preferences({ fontSize: -5 }).fontSize, 16);
   assert.equal(preferences({ fontSize: 'invalid', fontColor: 'red;display:none' }).fontSize, 26);
   assert.equal(preferences({ fontColor: 'red;display:none' }).fontColor, '#ffffff');
   assert.equal(preferences({ verticalPosition: -10 }).verticalPosition, 0);
   assert.equal(preferences({ verticalPosition: 200 }).verticalPosition, 100);
   assert.equal(preferences({ verticalPosition: 'invalid' }).verticalPosition, 20);
+  assert.equal(preferences({ horizontalPosition: -1 }).horizontalPosition, 0);
+  assert.equal(preferences({ horizontalPosition: 101 }).horizontalPosition, 100);
+  assert.equal(preferences({ horizontalPosition: 'invalid' }).horizontalPosition, 50);
+  assert.equal(preferences({ narrationVoice: '../../file', narrationEnabled: 'yes' }).narrationVoice, 'thazin');
+  assert.equal(preferences({ narrationEnabled: 'yes' }).narrationEnabled, false);
+  assert.equal(preferences({ narrationEnabled: true, narrationVoice: 'ko-banyar' }).narrationVoice, 'ko-banyar');
 });
 test('closed-sidebar captions match whitespace and avoid stale text in gaps', () => {
   const cues = [{ text: 'Hello and welcome' }, { text: 'Python code' }, { text: 'Hello and welcome' }];

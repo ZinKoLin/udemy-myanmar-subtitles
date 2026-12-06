@@ -37,6 +37,20 @@ function setup(saved = { apiKey: 'test-secret', model: 'gemini-2.5-flash-lite' }
     listener, context
   };
 }
+test('widget position persists independently and rejects invalid coordinates and foreign sites', async () => {
+  const app = setup();
+  assert.equal((await app.message({type:'GET_WIDGET_POSITION'})).position,undefined);
+  assert.equal((await app.message({type:'SET_WIDGET_POSITION',position:{x:120.2,y:80.9,apiKey:'ignored'}})).ok,true);
+  const restored = await setup(app.saved).message({type:'GET_WIDGET_POSITION'});
+  assert.equal(restored.position.x,120); assert.equal(restored.position.y,81);
+  assert.deepEqual(Object.keys(restored.position).sort(),['x','y']);
+  for (const position of [null,{x:NaN,y:0},{x:-1,y:2},{x:1,y:Infinity},{x:100001,y:0}]) {
+    assert.equal((await app.message({type:'SET_WIDGET_POSITION',position})).ok,false);
+  }
+  assert.equal(app.listener({type:'GET_WIDGET_POSITION'},{id:'extension-test',url:'https://example.com/'},()=>{}),false);
+  assert.equal(app.saved.apiKey,'test-secret'); assert.equal(app.calls,0);
+});
+
 test('cache survives worker restart and needs no API key on a cache hit', async () => {
   const app = setup();
   const first = await app.send(['Hello']);

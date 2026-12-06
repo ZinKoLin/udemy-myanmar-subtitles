@@ -294,7 +294,7 @@ function browserMessage(message, sender, respond) {
     const target = new URL(message.url);
     if (target.protocol !== 'https:' || !(target.hostname === 'udemycdn.com' || target.hostname.endsWith('.udemycdn.com')) || target.username || target.password || (target.port && target.port !== '443')) throw new Error('Unsupported caption file host. Import the original SRT file instead.');
     const response = await fetch(target.href, { credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(15000) });
-    if (!response.ok) throw new Error('Could not download Udemy captions. Import the original SRT file instead.');
+    if (!response.ok) throw new Error(`Udemy subtitle download failed (HTTP ${response.status}). Preview ကို ပိတ်ပြီး ပြန်ဖွင့်ကာ Translate ပြန်နှိပ်ပါ။`);
     const text = await response.text();
     if (text.length > 2000000) throw new Error('The caption file is too large.');
     return { text };

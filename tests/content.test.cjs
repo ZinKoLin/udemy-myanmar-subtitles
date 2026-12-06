@@ -6,7 +6,7 @@ const core = require('../core.js');
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
 async function page(options = {}) {
-  let now = 100000, previewLabel = 'Preview one.mp4', selectedPreview = 'Preview one', activeVideo, savedVideo, previewOpen=true;
+  let now = 100000, previewLabel = 'Preview one.mp4', selectedPreview = 'Preview one', activeVideo, savedVideo, previewOpen=true, resourceObserver;
   const previewPlayerNode = {closest:()=>previewDialog,getAttribute: name => name === 'aria-label' ? previewLabel : null};
   const previewDialog = {querySelector: selector => selector.includes('media-player-container') ? previewPlayerNode : {textContent:selectedPreview}};
   const nodes = [], documentEvents = {}, timers = [], downloads = [], fetched = []; let captionWrites = 0;
@@ -44,14 +44,17 @@ async function page(options = {}) {
   class TestURL extends URL { static createObjectURL(blob) { downloads.push(blob); return 'blob:download'; } static revokeObjectURL() {} }
   const requests = [], resources = options.resources || [];
   vm.runInNewContext(fs.readFileSync(require.resolve('../content.js'), 'utf8'), {
-    SubtitleCore: core, BrowserSubtitleCore: require('../browser-core.js'), CourseraSubtitleSource: require('../coursera-core.js'), URL: TestURL, Blob, AbortSignal,
+    SubtitleCore: core, BrowserSubtitleCore: require('../browser-core.js'), CourseraSubtitleSource: require('../coursera-core.js'), NaraNarration: require('../narration.js'), URL: TestURL, Blob, AbortSignal,
     fetch: async (url, init) => { fetched.push({url, init}); return { ok: !options.denied, text: async () => 'WEBVTT\n\n00:00:00.125 --> 00:00:02.000\nFirst\n\n00:00:03.000 --> 00:00:05.750\nSecond' }; },
-    PreviewSubtitleSource: require('../preview-core.js'), performance: { getEntriesByType: () => resources, now: () => 100 }, PerformanceObserver: class { observe() {} }, document, window: { addEventListener() {} }, location: { hostname: options.coursera ? 'www.coursera.org' : 'www.udemy.com', href: 'https://www.coursera.org/learn/test/lecture/one/introduction', pathname: options.coursera ? '/learn/test/lecture/one/introduction' : options.preview ? '/course/test/' : '/course/test/learn/lecture/1' }, Date: class extends Date {static now(){return now;}}, innerHeight: 800, queueMicrotask,
+    PreviewSubtitleSource: require('../preview-core.js'), performance: { getEntriesByType: () => resources, now: () => 100 }, PerformanceObserver: class { constructor(fn){resourceObserver=fn;} observe() {} }, document, window: { addEventListener() {} }, location: { hostname: options.coursera ? 'www.coursera.org' : 'www.udemy.com', href: 'https://www.coursera.org/learn/test/lecture/one/introduction', pathname: options.coursera ? '/learn/test/lecture/one/introduction' : options.preview ? '/course/test/' : '/course/test/learn/lecture/1' }, Date: class extends Date {static now(){return now;}}, innerHeight: 800, queueMicrotask,
+    innerWidth: 1200,
     setInterval(fn) { interval = fn; }, setTimeout(fn, delay) { fn.delay = delay; timers.push(fn); return fn; }, clearTimeout(fn) { const i = timers.indexOf(fn); if (i >= 0) timers.splice(i, 1); },
     chrome: { runtime: { onMessage: { addListener() {} }, async sendMessage(message) {
       requests.push(message);
+      if (message.type === 'FETCH_CAPTION' && options.captionFailures > 0) { options.captionFailures--; return {ok:false,error:'Expired caption link'}; }
+      if (message.type === 'GET_WIDGET_POSITION') return {ok:true,position:options.widgetPosition};
       if (message.type === 'FETCH_CAPTION') return { ok: true, text: 'WEBVTT\n\n00:00:00.125 --> 00:00:02.000\nFirst\n\n00:00:03.000 --> 00:00:05.750\nSecond' };
-      if (message.type === 'GET_PREFERENCES') return { ok: true, preferences: { autoTranslate: !!options.autoTranslate } };
+      if (message.type === 'GET_PREFERENCES') return { ok: true, preferences: { autoTranslate: !!options.autoTranslate, ...options.preferences } };
       if (message.type === 'GET_PROVIDER') return { ok: true, provider: 'browser', browserModel: 'flash-lite' };
       if (message.type === 'WEB_START') return { ok: true, id: 'job' };
       if (message.type === 'WEB_STATUS') return { ok: true, state, texts: ['ပထမ', 'ဒုတိယ'], error: 'Failed' };
@@ -60,10 +63,69 @@ async function page(options = {}) {
   });
   await flush(); interval(); await flush();
   return { get video(){return activeVideo;}, hideVideo(){savedVideo=activeVideo;activeVideo=null;}, restoreVideo(){activeVideo=savedVideo;}, closePreview(){previewOpen=false;activeVideo=null;}, async tick(ms=1100){now+=ms;interval();await flush();}, selectPreview(label){previewLabel=label;selectedPreview=label;}, replaceVideo(){const replacement=new Element('video');Object.assign(replacement,{currentSrc:activeVideo.currentSrc,paused:activeVideo.paused,currentTime:activeVideo.currentTime,textTracks:[],pause(){this.paused=true;}});activeVideo=replacement;}, nodes, requests, downloads, fetched, documentEvents, timers, interval, get captionWrites() { return captionWrites; }, setState(value) { state = value; },
+    observeResources(entries){resourceObserver({getEntries:()=>entries});},
     find: text => nodes.find(n => n.tag === 'button' && n.textContent === text), notice: nodes.find(n => n.id === 'translation-notice'),
     async poll() { timers.shift()?.(); await flush(); }
   };
 }
+
+test('dragging the launcher saves its location without opening settings, restores it and clamps offscreen positions', async () => {
+  const app = await page();
+  const launcher = app.nodes.find(n => n.id === 'launcher');
+  const panel = app.nodes.find(n => n.id === 'subtitle-settings');
+  const host = app.nodes.find(n => n.style.cssText?.includes('z-index:2147483646'));
+  launcher.handlers.pointerdown({button:0,pointerId:1,clientX:10,clientY:10});
+  launcher.handlers.pointermove({pointerId:1,clientX:130,clientY:90,preventDefault(){}});
+  launcher.handlers.pointerup({pointerId:1});
+  launcher.handlers.click({detail:1,preventDefault(){}});
+  assert.equal(panel.hidden,true);
+  assert.equal(host.style.left,'120px'); assert.equal(host.style.top,'80px');
+  const saved = app.requests.find(m=>m.type==='SET_WIDGET_POSITION').position;
+  const restored = await page({widgetPosition:saved});
+  const restoredHost = restored.nodes.find(n=>n.style.cssText?.includes('z-index:2147483646'));
+  assert.equal(restoredHost.style.left,'120px'); assert.equal(restoredHost.style.top,'80px');
+  const bounded = await page({widgetPosition:{x:9000,y:-100}});
+  const boundedHost = bounded.nodes.find(n=>n.style.cssText?.includes('z-index:2147483646'));
+  assert.equal(boundedHost.style.left,'552px'); assert.equal(boundedHost.style.top,'8px');
+  launcher.handlers.click({detail:0}); assert.equal(panel.hidden,false);
+});
+
+test('dragging the caption updates both axes, saves only on release, and restores without changing video time', async () => {
+  const app = await page();
+  const box = app.nodes.find(n=>n.className==='box');
+  const event = {button:0,pointerId:2,clientX:100,clientY:100,stopPropagation(){},preventDefault(){}};
+  const time = app.video.currentTime;
+  box.handlers.pointerdown(event);
+  box.handlers.pointermove({...event,clientX:164,clientY:64});
+  assert.equal(app.requests.filter(m=>m.type==='SET_PREFERENCES').length,0);
+  box.handlers.pointerup(event); await flush();
+  const saved = app.requests.find(m=>m.type==='SET_PREFERENCES').preferences;
+  assert.equal(saved.horizontalPosition,60); assert.equal(saved.verticalPosition,30);
+  assert.equal(app.video.currentTime,time);
+  const restored = await page({preferences:saved});
+  const position = restored.nodes.find(n=>n.attributes['aria-label']==='Subtitle vertical position');
+  assert.equal(position.value,'30');
+  const restoredBox = restored.nodes.find(n=>n.className==='box');
+  restoredBox.handlers.pointerdown(event);
+  restoredBox.handlers.pointermove({...event,clientX:10000,clientY:-10000});
+  restoredBox.handlers.pointerup(event); await flush();
+  const bounded = restored.requests.find(m=>m.type==='SET_PREFERENCES').preferences;
+  assert.equal(bounded.horizontalPosition,100); assert.equal(bounded.verticalPosition,100);
+});
+
+test('a failed preview download retries once only after a fresh signed URL and never sends duplicate SRT jobs', async () => {
+  const resource = (expiry,time) => ({name:`https://vtt-cf.udemycdn.com/123/en_US/original.vtt?Expires=${expiry}&Signature=test`,startTime:time});
+  for (const failures of [1,2]) {
+    const app = await page({preview:true,autoTranslate:true,captionFailures:failures,resources:[resource(100,10)]});
+    await app.tick(2000); await app.tick();
+    assert.equal(app.requests.filter(m=>m.type==='FETCH_CAPTION').length,1);
+    app.observeResources([resource(500,20)]); await app.tick(); await app.tick();
+    assert.equal(app.requests.filter(m=>m.type==='FETCH_CAPTION').length,2);
+    assert.equal(app.requests.filter(m=>m.type==='WEB_START').length,failures===1?1:0);
+    app.observeResources([resource(900,30)]); await app.tick(); await app.tick();
+    assert.equal(app.requests.filter(m=>m.type==='FETCH_CAPTION').length,2);
+  }
+});
 
 test('collapsed loading notice blocks Play until complete, then original timing controls captions and silent gaps', async () => {
   const app = await page(); app.find('Translate').handlers.click(); await flush();

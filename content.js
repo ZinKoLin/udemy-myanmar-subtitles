@@ -5,6 +5,7 @@
   let preferences = SubtitleCore.preferences(), settingsReady = false, autoBusy = false, autoStarted = false, autoAttempts = 0, nextAutoAt = Date.now() + 1800, mediaSource = '';
   const isCoursera = ['coursera.org', 'www.coursera.org'].includes(location.hostname);
   let courseraFile = null;
+  let failedPreviewCaption = '', previewCaptionRefreshes = 0;
   const previewSource = PreviewSubtitleSource.create();
   // Read only subtitle resource URLs the player already requested. No traffic
   // interception, media download, new host permission, or page-world bridge.
@@ -25,11 +26,12 @@
     return label || selected ? 'preview:' + JSON.stringify([label, selected, previewSelection]) : candidate?.currentSrc || '';
   }
   const host = document.createElement('div');
-  host.style.cssText = 'position:fixed;right:18px;top:80px;z-index:2147483646;';
+  host.style.cssText = 'position:fixed;right:18px;top:80px;z-index:2147483646;pointer-events:none;';
   const shadow = host.attachShadow({ mode: 'open' });
   const style = document.createElement('style');
   style.textContent = `:host{all:initial}[hidden]{display:none!important}section{width:min(290px,calc(100vw - 72px));max-height:calc(100vh - 160px);overflow-y:auto;padding:16px;border:1px solid #52617a;border-radius:12px;background:#101a2bf5;color:#edf3ff;font:13px/1.8 "Myanmar Text",sans-serif;box-shadow:0 10px 35px #0005}h2{font-size:16px;margin:0 0 8px}button,label{font:inherit}button{padding:7px 10px;border:0;border-radius:6px;background:#a5f3d1;color:#102b25;cursor:pointer;margin:4px 4px 4px 0}button.secondary{background:#293b55;color:white}button:disabled{opacity:.5;cursor:default}input[type=file]{display:none}p{margin:8px 0;color:#c5d3e7}small{display:block;color:#b9c9dd}#hide{float:right;background:transparent;color:white}#launcher{display:block;margin:0 0 8px auto;padding:8px 12px;border:1px solid #52617a;border-radius:22px;background:#101a2be8;color:#edf3ff;font:13px/1.6 "Myanmar Text",sans-serif;box-shadow:0 3px 12px #0004}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #fff;outline-offset:2px}`;
   shadow.append(style);
+  style.textContent += '#launcher,section,#translation-notice{pointer-events:auto}#launcher{cursor:grab;touch-action:none;user-select:none}#launcher:active{cursor:grabbing}';
   function element(tag, text, parent) {
     const node = document.createElement(tag);
     if (text) node.textContent = text;
@@ -37,6 +39,49 @@
     return node;
   }
   const launcher = element('button', '⚙ Subtitles', shadow); launcher.id = 'launcher';
+  launcher.title = 'နေရာရွှေ့ရန် mouse ဖြင့် ဆွဲပါ။ Settings ဖွင့်ရန် နှိပ်ပါ။';
+  let widgetPosition = null, widgetTouched = false, widgetDrag = null, ignoreWidgetClickUntil = 0;
+  function placeWidget(position = widgetPosition) {
+    if (!position || !Number.isFinite(position.x) || !Number.isFinite(position.y)) return;
+    const rect = host.getBoundingClientRect();
+    widgetPosition = {
+      x: Math.max(8, Math.min(position.x, Math.max(8, innerWidth - rect.width - 8))),
+      y: Math.max(8, Math.min(position.y, Math.max(8, innerHeight - rect.height - 8)))
+    };
+    host.style.right = 'auto'; host.style.left = `${widgetPosition.x}px`; host.style.top = `${widgetPosition.y}px`;
+  }
+  launcher.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || event.isPrimary === false) return;
+    const rect = host.getBoundingClientRect();
+    widgetDrag = { id: event.pointerId, x: event.clientX, y: event.clientY, left: rect.left, top: rect.top, moved: false };
+    launcher.setPointerCapture?.(event.pointerId);
+  });
+  launcher.addEventListener('pointermove', event => {
+    if (!widgetDrag || event.pointerId !== widgetDrag.id) return;
+    const dx = event.clientX - widgetDrag.x, dy = event.clientY - widgetDrag.y;
+    if (!widgetDrag.moved && Math.hypot(dx, dy) < 5) return;
+    widgetDrag.moved = true; widgetTouched = true; event.preventDefault();
+    placeWidget({ x: widgetDrag.left + dx, y: widgetDrag.top + dy });
+  });
+  function endWidgetDrag(event) {
+    if (!widgetDrag || event.pointerId !== widgetDrag.id) return;
+    const moved = widgetDrag.moved; widgetDrag = null;
+    if (launcher.hasPointerCapture?.(event.pointerId)) launcher.releasePointerCapture(event.pointerId);
+    if (moved) {
+      ignoreWidgetClickUntil = Date.now() + 500;
+      chrome.runtime.sendMessage({ type: 'SET_WIDGET_POSITION', position: widgetPosition }).catch(() => {});
+    }
+  }
+  launcher.addEventListener('pointerup', endWidgetDrag);
+  launcher.addEventListener('pointercancel', endWidgetDrag);
+  window.addEventListener('resize', () => placeWidget());
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => placeWidget()).observe(host);
+  queueMicrotask(async () => {
+    try {
+      const saved = await chrome.runtime.sendMessage({ type: 'GET_WIDGET_POSITION' });
+      if (saved?.ok && !widgetTouched) placeWidget(saved.position);
+    } catch { /* Keep the default location when the extension is reloading. */ }
+  });
   launcher.setAttribute('aria-controls', 'subtitle-settings');
   let readyNoticeTimer = null;
   const readyNotice = element('button', '', shadow); readyNotice.hidden = true; readyNotice.id = 'translation-notice';
@@ -76,12 +121,16 @@
   element('h2', 'Subtitle settings', panel);
   function setPanelOpen(open, focus = false) {
     panel.hidden = !open;
+    placeWidget();
     launcher.setAttribute('aria-expanded', String(open));
     launcher.setAttribute('aria-label', open ? 'Collapse subtitle settings' : 'Open subtitle settings');
     if (focus) (open ? hide : launcher).focus();
   }
   setPanelOpen(false);
-  launcher.addEventListener('click', () => setPanelOpen(panel.hidden));
+  launcher.addEventListener('click', event => {
+    if (Date.now() < ignoreWidgetClickUntil && event?.detail !== 0) { event?.preventDefault(); return; }
+    setPanelOpen(panel.hidden);
+  });
   shadow.addEventListener('keydown', event => {
     if (event.key === 'Escape' && !panel.hidden) { event.stopPropagation(); setPanelOpen(false, true); }
   });
@@ -163,6 +212,52 @@
   });
   const label = element('label', '', panel);
   const toggle = element('input', '', label); toggle.type = 'checkbox'; toggle.checked = true;
+  const narrationLabel = element('label', '', panel); narrationLabel.style.display = 'block';
+  const narrationToggle = element('input', '', narrationLabel); narrationToggle.type = 'checkbox';
+  narrationToggle.setAttribute('aria-label', 'Read Burmese aloud with Nara');
+  narrationLabel.append(document.createTextNode(' မြန်မာစာတန်းကို Nara အသံဖြင့် ဖတ်ပြရန်'));
+  const narrationVoiceLabel = element('label', 'Nara အသံ ', panel);
+  narrationVoiceLabel.style.display = 'block';
+  const narrationVoice = element('select', '', narrationVoiceLabel); narrationVoice.setAttribute('aria-label', 'Nara voice');
+  for (const name of ['thazin', 'shoon', 'ko-banyar', 'htet-myat']) { const option = element('option', name, narrationVoice); option.value = name; }
+  const rateLabel = element('label', 'ဖတ်ပြအမြန်နှုန်း ', panel);
+  rateLabel.style.display = 'block';
+  const narrationRate = element('select', '', rateLabel); narrationRate.setAttribute('aria-label', 'Nara reading speed');
+  for (const rate of [0.9, 1, 1.1]) { const option = element('option', `${rate}×`, narrationRate); option.value = String(rate); }
+  const highlightLabel = element('label', '', panel); highlightLabel.style.display = 'block';
+  const narrationHighlight = element('input', '', highlightLabel); narrationHighlight.type = 'checkbox';
+  narrationHighlight.setAttribute('aria-label', 'Highlight spoken caption');
+  highlightLabel.append(document.createTextNode(' ဖတ်နေသောစာတန်းကို အရောင်ပြရန်'));
+  element('small', 'အရောင်ပြမှုသည် အသံကြာချိန်နှင့် စာအရှည်အပေါ် ခန့်မှန်းထားခြင်းဖြစ်ပါသည်။', panel);
+  const dictionaryDetails = element('details', '', panel);
+  element('summary', 'အသံထွက် ပြင်ရန် စကားလုံးစာရင်း', dictionaryDetails);
+  const narrationDictionary = element('textarea', '', dictionaryDetails);
+  narrationDictionary.setAttribute('aria-label', 'Nara pronunciation dictionary'); narrationDictionary.maxLength = 2000;
+  narrationDictionary.rows = 4; narrationDictionary.style.cssText = 'width:100%;box-sizing:border-box;font:inherit;';
+  element('small', 'တစ်ကြောင်းလျှင် Python=ပိုင်သွန် ပုံစံရေးပါ။ အသံကိုသာ ပြောင်းဖတ်ပြီး SRT စာသားမပြောင်းပါ။ သိမ်းရန် စာရေးကွက်အပြင်ကို နှိပ်ပါ။ အများဆုံး စကားလုံး ၃၀ ဖြစ်ပါသည်။', dictionaryDetails);
+  const muteLabel = element('label', '', panel); muteLabel.style.display = 'block';
+  const narrationMute = element('input', '', muteLabel); narrationMute.type = 'checkbox';
+  narrationMute.setAttribute('aria-label', 'Mute original audio during Nara narration');
+  muteLabel.append(document.createTextNode(' ဖတ်ပြနေစဉ် မူရင်းအသံပိတ်ရန်'));
+  element('small', 'Nara က ဝါကျဆုံးအမှတ်အလိုက် ပေါင်းဖတ်ပြီး နောက်အစုအသံကို ကြိုပြင်ပါသည်။ စာတန်းကို မူရင်းအချိန်အလိုက် နှစ်ကြောင်းစီ ပြပါသည်။ ဖတ်မပြီးသေးလျှင် ဗီဒီယိုခဏရပ်ပြီး အလိုအလျောက် ဆက်ပါသည်။', panel);
+  const narrationStatus = element('p', '', panel); narrationStatus.setAttribute('role', 'status');
+  const narrationMetrics = element('small', '', panel); narrationMetrics.setAttribute('aria-label', 'Nara waiting statistics');
+  const narrator = NaraNarration.create({
+    request: (text, voice) => chrome.runtime.sendMessage({ type: 'NARA_SPEAK', text, voice }),
+    makeAudio(encoded) {
+      const bytes = Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
+      const url = URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }));
+      const audio = new Audio(url); audio.preload = 'auto'; audio.naraUrl = url; return audio;
+    },
+    disposeAudio(audio) { audio.pause(); audio.removeAttribute('src'); audio.load(); URL.revokeObjectURL(audio.naraUrl); },
+    status(text) { if (narrationStatus.textContent !== text) narrationStatus.textContent = text; }
+  });
+  for (const control of [narrationToggle, narrationVoice, narrationMute, narrationRate, narrationHighlight, narrationDictionary]) control.addEventListener('change', savePreferences);
+  document.addEventListener('pause', event => narrator.pause(event.target), true);
+  document.addEventListener('seeking', event => narrator.seek(event.target), true);
+  document.addEventListener('ratechange', event => narrator.rateChange(event.target), true);
+  window.addEventListener('pagehide', () => narrator.dispose());
+  window.addEventListener('pageshow', () => narrator.configure(preferences));
   label.append(document.createTextNode(' Show Burmese subtitles'));
   const autoLabel = element('label', '', panel);
   autoLabel.style.display = 'block';
@@ -193,12 +288,58 @@
   captionStyle.textContent = ':host{all:initial}.box{display:inline-block;max-width:100%;border-radius:6px;background:#070d16e8;padding:6px 14px;color:white;text-shadow:0 1px 2px black;font:clamp(15px,2vw,23px)/1.7 "Myanmar Text",sans-serif;white-space:pre-line;overflow-wrap:anywhere}.english{font-size:.78em;color:#d8e2ef}.burmese{color:#fff}';
   captionShadow.append(captionStyle);
   const box = element('div', '', captionShadow); box.className = 'box';
+  box.style.cssText = 'pointer-events:auto;cursor:grab;touch-action:none;user-select:none;box-sizing:border-box;';
+  box.title = 'စာတန်းနေရာရွှေ့ရန် mouse ဖြင့် ဖိဆွဲပါ။';
   const burmese = element('div', '', box); burmese.className = 'burmese';
+  let captionDrag = null;
+  function positionCaption() {
+    if (!video) return;
+    const rect = video.getBoundingClientRect();
+    const bottom = Math.max(rect.top + Math.min(overlay.offsetHeight + 8, rect.height - 8), Math.min(rect.bottom - 8, rect.bottom - rect.height * preferences.verticalPosition / 100));
+    overlay.style.top = `${bottom}px`; overlay.style.transform = 'translateY(-100%)';
+    const maxShift = Math.max(0, (rect.width - box.getBoundingClientRect().width) / 2 - 12);
+    const shift = Math.max(-maxShift, Math.min(maxShift, rect.width * (preferences.horizontalPosition - 50) / 100));
+    box.style.transform = `translateX(${shift}px)`;
+  }
+  box.addEventListener('pointerdown', event => {
+    if (!video || event.button !== 0 || event.isPrimary === false) return;
+    const rect = video.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    captionDrag = { id: event.pointerId, x: event.clientX, y: event.clientY, vertical: preferences.verticalPosition, horizontal: preferences.horizontalPosition, width: rect.width, height: rect.height, moved: false };
+    box.setPointerCapture?.(event.pointerId); event.stopPropagation();
+  });
+  box.addEventListener('pointermove', event => {
+    if (!captionDrag || event.pointerId !== captionDrag.id) return;
+    const dx = event.clientX - captionDrag.x, dy = event.clientY - captionDrag.y;
+    if (!captionDrag.moved && Math.hypot(dx, dy) < 5) return;
+    captionDrag.moved = true; event.preventDefault(); event.stopPropagation();
+    preferences.verticalPosition = Math.round(Math.max(0, Math.min(100, captionDrag.vertical - dy / captionDrag.height * 100)));
+    preferences.horizontalPosition = Math.max(0, Math.min(100, captionDrag.horizontal + dx / captionDrag.width * 100));
+    position.value = String(preferences.verticalPosition); positionValue.textContent = `${preferences.verticalPosition}%`;
+    renderDirty = true; positionCaption();
+  });
+  function endCaptionDrag(event) {
+    if (!captionDrag || event.pointerId !== captionDrag.id) return;
+    const moved = captionDrag.moved; captionDrag = null;
+    if (box.hasPointerCapture?.(event.pointerId)) box.releasePointerCapture(event.pointerId);
+    event.stopPropagation();
+    if (moved) savePreferences();
+  }
+  box.addEventListener('pointerup', endCaptionDrag);
+  box.addEventListener('pointercancel', endCaptionDrag);
+  box.addEventListener('click', event => event.stopPropagation());
   document.documentElement.append(overlay);
   const nativeCaptionStyle = document.createElement('style');
   document.documentElement.append(nativeCaptionStyle);
   function applyPreferences() {
     renderDirty = true;
+    narrationToggle.checked = preferences.narrationEnabled;
+    narrationVoice.value = preferences.narrationVoice;
+    narrationMute.checked = preferences.narrationMuteOriginal;
+    narrationRate.value = String(preferences.narrationRate);
+    narrationHighlight.checked = preferences.narrationHighlight;
+    narrationDictionary.value = preferences.narrationDictionary;
+    narrator.configure(preferences);
     autoToggle.checked = preferences.autoTranslate;
     size.value = String(preferences.fontSize); color.value = preferences.fontColor;
     position.value = String(preferences.verticalPosition); positionValue.textContent = `${preferences.verticalPosition}%`;
@@ -206,7 +347,7 @@
     nativeCaptionStyle.textContent = visible ? '[data-purpose="captions-cue-text"]{opacity:0!important;text-shadow:none!important}video::cue{color:transparent!important;background:transparent!important;text-shadow:none!important}' + (translations.size && previewPlayer() ? '[role="dialog"] [data-purpose="media-player-container"] [class*="_caption-container_"]{opacity:0!important}' : '') : '';
   }
   async function savePreferences() {
-    preferences = SubtitleCore.preferences({ autoTranslate: autoToggle.checked, fontSize: Number(size.value), fontColor: color.value, verticalPosition: Number(position.value) });
+    preferences = SubtitleCore.preferences({ ...preferences, autoTranslate: autoToggle.checked, fontSize: Number(size.value), fontColor: color.value, verticalPosition: Number(position.value), narrationEnabled: narrationToggle.checked, narrationVoice: narrationVoice.value, narrationMuteOriginal: narrationMute.checked, narrationRate: Number(narrationRate.value), narrationHighlight: narrationHighlight.checked, narrationDictionary: narrationDictionary.value });
     applyPreferences();
     try {
       const response = await chrome.runtime.sendMessage({ type: 'SET_PREFERENCES', preferences });
@@ -232,6 +373,7 @@
   }).catch(() => {}).finally(() => { settingsReady = true; applyPreferences(); });
   function restoreTrack() { if (ownedTrack?.mode === 'hidden') ownedTrack.mode = 'disabled'; ownedTrack = null; }
   function cancel() {
+    narrator.reset();
     if (browserJobId) { chrome.runtime.sendMessage({ type: 'WEB_CANCEL', id: browserJobId }).catch(() => {}); browserJobId = null; }
     if (waitingForFullSrt) announceError();
     waitingForFullSrt = false;
@@ -242,6 +384,7 @@
   }, true);
   function reset() {
     courseraFile = null;
+    failedPreviewCaption = ''; previewCaptionRefreshes = 0;
     cancel(); restoreTrack(); cues = []; translations.clear(); clearReady(); imported = false; file.value = ''; fileName.textContent = 'No file selected.'; lastCaptionIndex = -1;
     autoStarted = false; autoAttempts = 0; nextAutoAt = Date.now() + 1800;
     status.textContent = 'New lecture — waiting for subtitles.';
@@ -262,7 +405,8 @@
     const url = previewSource.forSource(video.currentSrc);
     if (!url) return [];
     const reply = await chrome.runtime.sendMessage({ type: 'FETCH_CAPTION', url });
-    if (!reply?.ok) throw new Error(reply?.error || 'Preview မူရင်းစာတန်းဖိုင်ကို မရယူနိုင်ပါ။');
+    if (!reply?.ok) { failedPreviewCaption = url; throw new Error(reply?.error || 'Preview မူရင်းစာတန်းဖိုင်ကို မရယူနိုင်ပါ။'); }
+    failedPreviewCaption = '';
     const parsed = SubtitleCore.parseSubtitles(reply.text);
     if (!parsed.length) throw new Error('Preview စာတန်းဖိုင်ထဲတွင် timestamp ပါသော စာတန်းများ မတွေ့ပါ။');
     return parsed;
@@ -528,6 +672,13 @@
     if (englishChoice && englishChoice.getAttribute('aria-checked') !== 'true') englishChoice.click();
   }
   async function automaticTranslation() {
+    if (failedPreviewCaption && previewCaptionRefreshes < 1 && preferences.autoTranslate && !autoBusy && !running && !discovering && previewPlayer()) {
+      const refreshed = previewSource.forSource(video.currentSrc);
+      if (refreshed && refreshed !== failedPreviewCaption) {
+        failedPreviewCaption = ''; previewCaptionRefreshes++;
+        autoStarted = false; autoAttempts = 0; nextAutoAt = Date.now() + 500;
+      }
+    }
     if (!settingsReady || !preferences.autoTranslate || autoStarted || autoBusy || imported || running || discovering || !video || Date.now() < nextAutoAt) return;
     autoBusy = true;
     const lesson = sourceUrl, currentVideo = video;
@@ -548,6 +699,9 @@
   document.addEventListener('scroll', () => { renderDirty = true; }, true);
   document.addEventListener('fullscreenchange', () => { renderDirty = true; });
   window.addEventListener('resize', () => { renderDirty = true; });
+  let captionGroups = null, groupedSource = null, groupedGeneration = -1, groupedSize = -1;
+  let pageKey = '', captionPageList = [];
+  const captionMeasure = document.createElement('canvas').getContext?.('2d');
   setInterval(() => {
     const scanMedia = Date.now() - lastMediaCheck >= 1000 || location.pathname !== sourceUrl;
     if (scanMedia) lastMediaCheck = Date.now();
@@ -565,6 +719,15 @@
       reset(); sourceUrl = location.pathname; video = next; mediaSource = nextSource;
     }
     automaticTranslation();
+    if (groupedSource !== cues || groupedGeneration !== generation || groupedSize !== translations.size) {
+      captionGroups = translations.size === cues.length && cues.length ? NaraNarration.groupCues(cues, translations) : null;
+      groupedSource = cues; groupedGeneration = generation; groupedSize = translations.size;
+    }
+    const speechCues = captionGroups?.cues || cues, speechTexts = captionGroups?.texts || translations;
+    narrator.tick(video, speechCues, speechTexts);
+    const speechMetrics = narrator.metrics();
+    const metricsText = preferences.narrationEnabled ? `အသံပြင်ဆင်ရန် စောင့်ရမှု ${speechMetrics.buffers} ကြိမ် / ${(speechMetrics.waitMs / 1000).toFixed(1)} စက္ကန့် · ဖတ်ပြီးရန် ရပ်ပေးမှု ${speechMetrics.holds} ကြိမ်` : '';
+    if (narrationMetrics.textContent !== metricsText) narrationMetrics.textContent = metricsText;
     if (waitingForFullSrt && video && !video.paused) video.pause();
     if (!video || !visible) { overlay.style.display = 'none'; return; }
     if (!cues.length && !imported && !running && Date.now() - lastScan > 2000) {
@@ -572,13 +735,17 @@
       if (found.length) { cues = found; status.textContent = `Found ${cues.length} English subtitle lines. Click Translate.`; }
     }
     // Paused lectures keep their cues in memory without rebuilding the same caption.
-    const frame = [video.currentTime, generation, translations.size, visible].join(':');
+    const heldCaption = narrator.heldIndex();
+    const spokenCaption = preferences.narrationHighlight ? narrator.spokenIndex() : -1;
+    const frame = [video.currentTime, generation, translations.size, visible, heldCaption, spokenCaption].join(':');
     if (!renderDirty && frame === lastRendered) return;
     renderDirty = false; lastRendered = frame;
     const time = video.currentTime;
-    const active = [];
+    const active = heldCaption >= 0 ? [speechCues[heldCaption].lastIndex ?? heldCaption] : [];
     // Include overlapping cues and remove captions during silent gaps and after seeking.
-    if (cues[0]?.transcript) {
+    if (heldCaption >= 0) {
+      // Keep the final source cue/page visible while speech finishes.
+    } else if (cues[0]?.transcript) {
       const index = transcriptIndex();
       if (index >= 0) active.push(index);
     } else {
@@ -597,9 +764,19 @@
     overlay.style.display = 'block'; overlay.style.left = `${rect.left}px`; overlay.style.width = `${rect.width}px`;
     const text = active.map(i => translations.get(i) || '').filter(Boolean).join('\n');
     if (!text) { overlay.style.display = 'none'; return; }
-    if (burmese.textContent !== text) burmese.textContent = text;
+    const lineWidth = Math.max(40, (rect.width - 56) * 0.95);
+    const nextPageKey = [text, lineWidth, preferences.fontSize].join(':');
+    if (pageKey !== nextPageKey) {
+      if (captionMeasure) captionMeasure.font = `${preferences.fontSize}px "Myanmar Text", sans-serif`;
+      captionPageList = NaraNarration.captionPages(text, lineWidth,
+        value => captionMeasure ? captionMeasure.measureText(value).width : Array.from(value).length * preferences.fontSize);
+      pageKey = nextPageKey;
+    }
+    const startTime = Math.min(...active.map(i => cues[i].start)), endTime = Math.max(...active.map(i => cues[i].end));
+    const pageText = NaraNarration.captionPage(captionPageList, time, startTime, endTime, heldCaption >= 0);
+    if (burmese.textContent !== pageText) burmese.textContent = pageText;
+    burmese.style.color = active.includes(spokenCaption) ? '#a5f3d1' : preferences.fontColor;
     // Keep the whole caption inside the video, even at either end of the slider.
-    const bottom = Math.max(rect.top + Math.min(overlay.offsetHeight + 8, rect.height - 8), Math.min(rect.bottom - 8, rect.bottom - rect.height * preferences.verticalPosition / 100));
-    overlay.style.top = `${bottom}px`; overlay.style.transform = 'translateY(-100%)';
+    positionCaption();
   }, 250);
 })();

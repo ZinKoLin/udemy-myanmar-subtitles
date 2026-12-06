@@ -131,14 +131,21 @@
       if (generating()) throw new Error('Gemini မှာ အခြားအဖြေ ပြင်ဆင်နေပါသည်။ ထပ်မပို့ပါ။');
       if (!repairOnly && !attachmentPresent(task)) {
         if (!await deliveryClaim(task, 'upload')) return;
-        const findInput = () => { const local = Array.from(composer().querySelectorAll?.('input[type="file"]') || []); return (local.length ? local : Array.from(document.querySelectorAll('input[type="file"]'))).filter(e => (e.getAttribute('accept') || e.accept || '').includes('.srt')).at(-1); };
+        const compatible = nodes => Array.from(nodes || []).filter(e => (e.getAttribute('accept') || e.accept || '').split(',').some(type => type.trim().toLowerCase() === '.srt'));
+        const findInput = () => {
+          const primary = compatible(document.querySelectorAll('images-files-uploader input[type="file"]'));
+          const local = compatible(composer().querySelectorAll?.('input[type="file"]'));
+          return (primary.length ? primary : local.length ? local : compatible(document.querySelectorAll('input[type="file"]'))).at(-1);
+        };
+        const uploadMenu = buttons().find(e => /upload.*tools/i.test(e.getAttribute('aria-label') || ''));
+        if (uploadMenu && uploadMenu.getAttribute('aria-expanded') !== 'true') { uploadMenu.click(); await delay(500); }
         let input = findInput();
         if (!input) { buttons().find(e => /upload.*tools/i.test(e.getAttribute('aria-label') || ''))?.click(); input = await waitFor(findInput, 10000); }
         display('ဗီဒီယိုတစ်ခုလုံး၏ SRT ဖိုင် တင်ပြီးကြောင်း စစ်နေပါသည်။');
         const transfer = new DataTransfer(); transfer.items.add(new File([task.recoverySrt || task.srt], `udemy-${task.id}.srt`, { type: 'text/plain' }));
         input.files = transfer.files; input.dispatchEvent(new Event('change', { bubbles: true }));
         try { await waitFor(() => attachmentPresent(task) && !Array.from(composer().querySelectorAll?.('[role="progressbar"],.upload-progress,[aria-busy="true"]') || []).some(visible), 30000); }
-        catch (error) { if (attempt === 0) continue; throw error; }
+        catch (error) { if (attempt === 0) continue; throw new Error('Gemini SRT attachment အသင့်မဖြစ်ပါ။ လက်ရှိ upload menu ကို စစ်ပြီး Translate ပြန်နှိပ်ပါ။'); }
       }
       // Model selection and uploading can replace the editor. Never reuse its old node.
       box = await waitFor(editor);

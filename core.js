@@ -45,7 +45,14 @@
       autoTranslate: value.autoTranslate !== false,
       fontSize: Number.isFinite(Number(value.fontSize)) ? Math.min(48, Math.max(16, Number(value.fontSize))) : 26,
       fontColor: /^#[0-9a-f]{6}$/i.test(value.fontColor || '') ? value.fontColor : '#ffffff',
-      verticalPosition: Number.isFinite(Number(value.verticalPosition)) ? Math.min(100, Math.max(0, Number(value.verticalPosition))) : 20
+      verticalPosition: Number.isFinite(Number(value.verticalPosition)) ? Math.min(100, Math.max(0, Number(value.verticalPosition))) : 20,
+      horizontalPosition: Number.isFinite(Number(value.horizontalPosition)) ? Math.min(100, Math.max(0, Number(value.horizontalPosition))) : 50,
+      narrationEnabled: value.narrationEnabled === true,
+      narrationVoice: ['shoon', 'thazin', 'ko-banyar', 'htet-myat'].includes(value.narrationVoice) ? value.narrationVoice : 'thazin',
+      narrationMuteOriginal: value.narrationMuteOriginal !== false,
+      narrationRate: [0.9, 1, 1.1].includes(Number(value.narrationRate)) ? Number(value.narrationRate) : 1,
+      narrationHighlight: value.narrationHighlight !== false,
+      narrationDictionary: typeof value.narrationDictionary === 'string' ? value.narrationDictionary.slice(0, 2000) : 'Python=ပိုင်သွန်\nAWS=အေ ဒဗလျူ အက်စ်\nAPI=အေ ပီ အိုင်'
     };
   }
   function modelPolicy(settings = {}) {

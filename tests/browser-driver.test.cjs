@@ -48,6 +48,7 @@ async function driver(options = {}) {
       body, createElement: () => element(), documentElement: { append(e) { e.isConnected = true; } },
       execCommand(command, ui, text) { if (command === 'insertText') box.textContent = text; if (command === 'delete') box.textContent = ''; return true; },
       querySelectorAll(selector) {
+        if (selector === 'images-files-uploader input[type="file"]') return options.primaryUploader ? [input] : [];
         if (selector === '.inline-upgrade-banner-text') { const banner = element(); banner.textContent = options.quota; return options.quota ? [banner] : []; }
         if (selector.includes('Google Account:')) return [account];
         if (selector.startsWith('[contenteditable')) return [box];
@@ -56,7 +57,7 @@ async function driver(options = {}) {
         if (selector === 'button') return [picker, sendButton, redo,...(generatingActive?[stopButton]:[])];
         if (selector === '[role="menuitem"]') return retryMenu ? [again] : [];
         if (selector === '[role="menuitemradio"]' && options.model) return [modelChoice];
-        if (selector.includes('input[type=')) return options.staleInput ? [{accept:'.srt',getAttribute:()=>'.srt',dispatchEvent(){ throw new Error('Inactive uploader must not receive a file'); }},input] : [input];
+        if (selector.includes('input[type=')) return options.primaryUploader ? [{accept:'.srt',getAttribute:()=>'.srt',dispatchEvent(){throw new Error('Old generic input must not receive the SRT');}}] : options.staleInput ? [{accept:'.srt',getAttribute:()=>'.srt',dispatchEvent(){ throw new Error('Inactive uploader must not receive a file'); }},input] : [input];
         if (selector === 'user-query') return (response && options.hidePrompt) ? [] : submittedPrompt ? [{ innerText: response ? (options.latestPrompt || submittedPrompt) : submittedPrompt, compareDocumentPosition: () => options.disconnectedPrompt ? 5 : options.promptAfterResponse ? 2 : 4 }] : [];
         if (selector.startsWith('model-response')) return response ? [...(options.oldHistory ? Array.from({length: 100}, () => ({ get innerText() { throw new Error('Old chat text must not be read'); } })) : []), { innerText: response, querySelectorAll: () => options.codeText ? [{textContent:options.codeText}] : options.codeBlock ? [{ textContent: task.srt }] : [] }] : [];
         return [];
@@ -89,6 +90,14 @@ test('browser uploads exactly one complete SRT and waits for a stable complete m
   await app.poll('BEGIN_job\ncomplete\nEND_job'); assert.equal(app.result, undefined);
   await app.poll(); assert.equal(app.result, undefined);
   await app.poll(); assert.equal(app.result, 'BEGIN_job\ncomplete\nEND_job');
+});
+
+test('Gemini document uploader wins over obsolete generic inputs on the next lecture', async () => {
+  const app = await driver({primaryUploader:true});
+  assert.equal(app.failure,undefined); assert.equal(app.uploads,1); assert.equal(app.clicks,1);
+  await app.poll('BEGIN_job\ncomplete\nEND_job'); await app.poll(); await app.poll();
+  await app.nextJob();
+  assert.equal(app.failure,undefined); assert.equal(app.uploads,2); assert.equal(app.clicks,2);
 });
 
 test('visible Gemini identity is reported once before translation and is not repeatedly saved on polling', async () => {

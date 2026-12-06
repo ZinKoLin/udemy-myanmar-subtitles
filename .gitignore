@@ -16,3 +16,5 @@ node_modules/
 .agents/
 .codex/
 evidence/
+.nara-cache/
+__pycache__/

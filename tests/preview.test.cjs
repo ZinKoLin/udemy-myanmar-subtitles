@@ -31,3 +31,17 @@ test('ambiguous preview resource history fails closed rather than translating an
   tracker.observe([resource(3, 40), resource(3, 50)]);
   assert.equal(tracker.forSource('blob:known'), resource(3, 50).name);
 });
+
+test('a refreshed signed URL replaces the selected expired URL only for the exact same subtitle file', () => {
+  const tracker = preview.create();
+  const signed = (expires,startTime,path='123/en_US/original.vtt') => ({name:`https://vtt-cf.udemycdn.com/${path}?Expires=${expires}&Signature=test`,startTime});
+  const old = signed(100,1), fresh = signed(500,2);
+  tracker.observe([old]); assert.equal(tracker.forSource('blob:same'),old.name);
+  tracker.observe([fresh,signed(900,3,'456/en_US/original.vtt')]);
+  assert.equal(tracker.forSource('blob:same'),fresh.name);
+  tracker.observe([signed(50,4),signed(1000,5,'123/en_US/different.vtt')]);
+  assert.equal(tracker.forSource('blob:same'),fresh.name);
+  tracker.begin(10,'blob:same'); tracker.observe([signed(1500,11,'456/en_US/original.vtt')]);
+  assert.equal(tracker.forSource('blob:same'),'');
+  assert.match(tracker.forSource('blob:next'),/456\/en_US/);
+});

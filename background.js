@@ -1,4 +1,4 @@
-importScripts('core.js', 'gemini.js', 'browser-core.js', 'n8n-client.js', 'cache-store.js', 'browser-background.js');
+importScripts('core.js', 'gemini.js', 'browser-core.js', 'n8n-client.js', 'cache-store.js', 'browser-background.js', 'nara-background.js');
 const pending = new Map();
 const modelTimeoutCooldown = 10 * 60 * 1000;
 const ready = chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
@@ -85,6 +85,7 @@ async function translate(texts, sender) {
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (browserMessage(message, sender, respond)) return true;
   if (sender.id !== chrome.runtime.id || !message) return false;
+  if (naraMessage(message, sender, respond)) return true;
   if (message.type === 'CLEAN_CACHE') {
     if (sender.url !== chrome.runtime.getURL('popup.html')) return false;
     ready.then(() => TranslationCache.cleanup(true)).then(removed => respond({ ok: true, removed }), error => respond({ ok: false, error: error.message }));
@@ -95,10 +96,22 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     ready.then(() => GeminiProvider.listModels()).then(models => respond({ ok: true, models }), error => respond({ ok: false, error: error.message }));
     return true;
   }
-  if (!['TRANSLATE', 'GET_PREFERENCES', 'SET_PREFERENCES'].includes(message.type)) return false;
+  if (!['TRANSLATE', 'GET_PREFERENCES', 'SET_PREFERENCES', 'GET_WIDGET_POSITION', 'SET_WIDGET_POSITION'].includes(message.type)) return false;
   let url;
   try { url = new URL(sender.url); } catch { return false; }
   if (url.protocol !== 'https:' || url.port || !(url.hostname === 'udemy.com' || url.hostname.endsWith('.udemy.com') || ['coursera.org', 'www.coursera.org'].includes(url.hostname))) return false;
+  if (['GET_WIDGET_POSITION', 'SET_WIDGET_POSITION'].includes(message.type)) {
+    (async () => {
+      await ready;
+      if (message.type === 'SET_WIDGET_POSITION') {
+        const p = message.position;
+        if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y) || p.x < 0 || p.y < 0 || p.x > 100000 || p.y > 100000) throw new Error('Invalid widget position.');
+        await chrome.storage.local.set({ subtitleWidgetPosition: { x: Math.round(p.x), y: Math.round(p.y) } });
+      }
+      return (await chrome.storage.local.get('subtitleWidgetPosition')).subtitleWidgetPosition;
+    })().then(position => respond({ ok: true, position }), error => respond({ ok: false, error: error.message }));
+    return true;
+  }
   if (message.type !== 'TRANSLATE') {
     (async () => {
       await ready;
