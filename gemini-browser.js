@@ -43,7 +43,10 @@
     if (!task.conversationUrl || !/\/app\/[^/]+$/.test(task.conversationUrl) || !location.href || generating()) return null;
     const current = location.href.split(/[?#]/)[0];
     const base = `https://gemini.google.com/u/${task.accountIndex}/app`;
-    if (current !== task.conversationUrl && !(task.chatProbe && current === base)) return 'changed';
+    if (current !== task.conversationUrl && !(task.chatProbe && current === base)) {
+      if (!editor() || Array.from(document.querySelectorAll('[role="progressbar"],[aria-busy="true"]')).some(visible)) return 'loading';
+      return 'changed';
+    }
     const box = editor();
     if (normalize(draftText(box)) || document.querySelectorAll('user-query').length) return null;
     if (!box || Array.from(document.querySelectorAll('[role="progressbar"],[aria-busy="true"]')).some(visible)) return task.chatProbe && current === base ? 'loading' : null;
@@ -55,27 +58,32 @@
   async function recoverMissingChat(task) {
     const reason = missingConversation(task);
     if (!reason) { missingKey = ''; return false; }
-    if (reason === 'changed') throw new Error('သတ်မှတ်ထားသော Gemini chat ပြောင်းသွားပါသည်။ အခြား chat သို့ မပို့ဘဲ ရပ်ထားပါသည်။');
     if (reason === 'loading') { missingKey = ''; display('Gemini စာမျက်နှာ အသင့်ဖြစ်သည်အထိ စောင့်နေပါသည်။'); return true; }
     await verifyAccount(task);
-    const key = task.id + task.conversationUrl + reason;
+    const key = task.id + task.conversationUrl + reason + location.href.split(/[?#]/)[0];
     if (missingKey !== key) { missingKey = key; missingSince = Date.now(); display('မူလ Gemini chat ရှိမရှိ အတည်ပြုနေပါသည်။'); return true; }
     if (Date.now() - missingSince < 3000) return true;
-    const result = await send({ type: 'WEB_CHAT_MISSING', id: task.id, conversationUrl: task.conversationUrl, reason });
+    const result = await send({ type: reason === 'changed' ? 'WEB_CHAT_CHANGED' : 'WEB_CHAT_MISSING', id: task.id, conversationUrl: task.conversationUrl, targetUrl: location.href.split(/[?#]/)[0], reason });
     if (!result.claimed) throw new Error('Gemini chat အခြေအနေ ပြောင်းလဲသွားပါသည်။ မူလ chat ကို မပြောင်းဘဲ ရပ်ထားပါသည်။');
     missingKey = ''; lastRaw = ''; stableSince = 0;
-    display('မူလ chat မရှိတော့သဖြင့် chat အသစ်တစ်ခုကိုသာ ဆက်သုံးပြီး ဘာသာပြန်နေပါသည်။');
+    display(reason === 'changed' ? 'ရွေးထားသော Gemini chat တွင် စာတန်းအပြည့်ကို ဆက်ဘာသာပြန်နေပါသည်။' : 'မူလ chat မရှိတော့သဖြင့် chat အသစ်တစ်ခုကိုသာ ဆက်သုံးပြီး ဘာသာပြန်နေပါသည်။');
     return true;
   }
   function fileLabelMatches(label, base) {
-    const value = normalize(label).replace(/^(?:close|remove|delete)\s+/i, '').replace(/\.srt$/i, '');
+    const value = normalize(label).replace(/^(?:close|remove|delete)\s+/i, '').replace(/\.srt$/i, '').replace(/ \(\d+\)$/, '');
     if (value === base) return true;
     const parts = value.split(/\.\.\.|…/);
     return parts.length === 2 && parts[0].length >= 8 && parts[1].length >= 8 && base.startsWith(parts[0]) && base.endsWith(parts[1]);
   }
+  function attachmentLabelMatches(node, base) {
+    if (fileLabelMatches(node.textContent, base) || fileLabelMatches(node.getAttribute('aria-label'), base) || fileLabelMatches(node.getAttribute('title'), base)) return true;
+    // Gemini truncates chip labels to four/six ID characters. Its accessible
+    // description retains the complete filename, including any duplicate suffix.
+    return (node.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean).some(id => fileLabelMatches(document.getElementById?.(id)?.textContent, base));
+  }
   function attachmentPresent(task) {
     const root = composer(), base = `udemy-${task.id}`;
-    return (root.textContent || '').includes(base) || Array.from(root.querySelectorAll?.('.gem-attachment-text,[aria-label],[title]') || []).some(e => fileLabelMatches(e.textContent, base) || fileLabelMatches(e.getAttribute('aria-label'), base) || fileLabelMatches(e.getAttribute('title'), base));
+    return (root.textContent || '').includes(base) || Array.from(root.querySelectorAll?.('.gem-attachment-text,[aria-label],[title],[aria-describedby]') || []).some(e => attachmentLabelMatches(e, base));
   }
   async function verifyAccount(task) {
     const accounts = await waitFor(() => { const nodes = Array.from(document.querySelectorAll('a[aria-label*="Google Account:"],button[aria-label*="Google Account:"]')); return nodes.length && nodes; });
@@ -100,6 +108,8 @@
     for (const button of Array.from(root.querySelectorAll?.('button') || [])) {
       if (!/^(?:close|remove|delete)\b/i.test(button.getAttribute('aria-label') || '')) continue;
       if (fileLabelMatches(button.getAttribute('aria-label'), owner.fileBase)) { button.click(); continue; }
+      const chip = button.closest?.('uploader-file-preview');
+      if (chip && Array.from(chip.querySelectorAll('[aria-describedby],[aria-label],[title],.gem-attachment-text')).some(node => attachmentLabelMatches(node, owner.fileBase))) { button.click(); continue; }
       let container = button;
       for (let depth = 0; container && container !== root && depth < 6; depth++, container = container.parentElement) {
         if ((container.textContent || '').includes(owner.fileBase) && container.querySelectorAll('button').length <= 2) { button.click(); break; }
@@ -107,18 +117,23 @@
     }
     box.focus(); document.execCommand('selectAll', false); document.execCommand('delete', false);
     if (draftText(box).trim()) { box.textContent = ''; box.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' })); }
-    if (attachmentPresent({ id: owner.fileBase.slice(6) })) throw new Error('ယခင် SRT attachment ကို မရှင်းနိုင်ပါ။ အခြားဖိုင်နှင့် ရောမပို့ပါ။');
+    if (attachmentPresent({ id: owner.fileBase.slice(6) })) {
+      try { await waitFor(() => !attachmentPresent({ id: owner.fileBase.slice(6) }), 5000); }
+      catch { throw new Error('ယခင် SRT attachment ကို မရှင်းနိုင်ပါ။ အခြားဖိုင်နှင့် ရောမပို့ပါ။'); }
+    }
     return true;
   }
   async function deliveryClaim(task, stage) {
     const current = await send({ type: 'WEB_TASK' });
     if (current.id !== task.id || current.state !== 'waiting' || (current.responseId || current.id) !== (task.responseId || task.id)) return false;
+    if (location.href && current.conversationUrl && location.href.split(/[?#]/)[0] !== current.conversationUrl) return false;
     if (!task.recovery) return true;
     const result = await send({ type: 'WEB_DELIVERY', id: task.id, responseId: task.responseId || task.id, stage, clientId });
     return result.claimed;
   }
   async function deliver(task, repairOnly = false) {
-    const id = task.responseId || task.id, prompt = task.deliveryPrompt || task.repairPrompt || task.prompt;
+    const id = task.responseId || task.id;
+    let prompt = task.deliveryPrompt || task.repairPrompt || task.prompt;
     if (queryMatches(id)) { await deliveryClaim(task, 'ack'); return; }
     if (quotaError()) throw new Error(quotaError());
     await verifyAccount(task);
@@ -129,7 +144,11 @@
         box = await waitFor(editor);
       }
       if (generating()) throw new Error('Gemini မှာ အခြားအဖြေ ပြင်ဆင်နေပါသည်။ ထပ်မပို့ပါ။');
-      if (!repairOnly && !attachmentPresent(task)) {
+      if (task.inline && composer().querySelectorAll?.('uploader-file-preview,.gem-attachment-text').length) {
+        await clearOwnedDraft(task);
+        if (composer().querySelectorAll?.('uploader-file-preview,.gem-attachment-text').length) throw new Error('Gemini တွင် အခြား attachment ရှိနေပါသည်။ SRT နှင့် ရောမပို့ပါ။');
+      }
+      if (!repairOnly && !task.inline && !attachmentPresent(task)) {
         if (!await deliveryClaim(task, 'upload')) return;
         const compatible = nodes => Array.from(nodes || []).filter(e => (e.getAttribute('accept') || e.accept || '').split(',').some(type => type.trim().toLowerCase() === '.srt'));
         const findInput = () => {
@@ -144,8 +163,20 @@
         display('ဗီဒီယိုတစ်ခုလုံး၏ SRT ဖိုင် တင်ပြီးကြောင်း စစ်နေပါသည်။');
         const transfer = new DataTransfer(); transfer.items.add(new File([task.recoverySrt || task.srt], `udemy-${task.id}.srt`, { type: 'text/plain' }));
         input.files = transfer.files; input.dispatchEvent(new Event('change', { bubbles: true }));
-        try { await waitFor(() => attachmentPresent(task) && !Array.from(composer().querySelectorAll?.('[role="progressbar"],.upload-progress,[aria-busy="true"]') || []).some(visible), 30000); }
-        catch (error) { if (attempt === 0) continue; throw new Error('Gemini SRT attachment အသင့်မဖြစ်ပါ။ လက်ရှိ upload menu ကို စစ်ပြီး Translate ပြန်နှိပ်ပါ။'); }
+        try { await waitFor(() => attachmentPresent(task) && !Array.from(composer().querySelectorAll?.('[role="progressbar"],.upload-progress,[aria-busy="true"]') || []).some(visible), 15000); }
+        catch (error) {
+          if (!task.recovery) { if (attempt === 0) continue; throw new Error('Gemini SRT attachment အသင့်မဖြစ်ပါ။ လက်ရှိ upload menu ကို စစ်ပြီး Translate ပြန်နှိပ်ပါ။'); }
+          // Do not repeatedly upload into a stale Gemini input. The worker keeps
+          // every original cue and persists the alternate draft before sending.
+          await clearOwnedDraft(task);
+          if (composer().querySelectorAll?.('uploader-file-preview,.gem-attachment-text').length) throw new Error('Gemini တွင် အခြား attachment ရှိနေပါသည်။ SRT နှင့် ရောမပို့ပါ။');
+          const fallback = await send({ type: 'WEB_INLINE', id: task.id, responseId: id, clientId });
+          if (!fallback.claimed) return;
+          task = { ...task, inline: true, deliveryPrompt: fallback.prompt };
+          prompt = fallback.prompt;
+          if (uploadMenu?.getAttribute('aria-expanded') === 'true') uploadMenu.click();
+          display('ဖိုင်တင်မှု မအောင်မြင်သဖြင့် SRT အပြည့်ကို စာသားအဖြစ် တစ်ကြိမ်ပို့နေပါသည်။');
+        }
       }
       // Model selection and uploading can replace the editor. Never reuse its old node.
       box = await waitFor(editor);
@@ -196,7 +227,7 @@
     await delay(700);
     if (quotaError()) throw new Error(quotaError());
     // Mark before upload/send: a reload must never silently send the same lecture twice.
-    const claim = await send({ type: 'WEB_SENT', id: task.id, clientId });
+    const claim = await send({ type: 'WEB_SENT', id: task.id, responseId: task.responseId || task.id, clientId });
     if (!claim.claimed) return;
     const current = await send({ type: 'WEB_TASK' });
     if (current.id !== task.id || current.state !== 'waiting') return;
@@ -236,7 +267,7 @@
     if (generating()) { display('Gemini အဖြေ ထုတ်နေဆဲဖြစ်သဖြင့် ပြီးသည်အထိ စောင့်နေပါသည်။'); return; }
     if (!generating()) await clearOwnedDraft(task);
     if (draftText(box).trim() || generating()) throw new Error('Gemini chat ထဲတွင် draft သို့မဟုတ် အဖြေတစ်ခု ရှိနေပါသည်။ အရင်ရှင်းပြီး Udemy မှ ပြန်စပါ။');
-    const claim = await send({ type: 'WEB_REPAIR_SENT', id: task.id, clientId });
+    const claim = await send({ type: 'WEB_REPAIR_SENT', id: task.id, responseId: task.responseId || task.id, clientId });
     if (!claim.claimed) return;
     const current = await send({ type: 'WEB_TASK' });
     if (current.id !== task.id || current.state !== 'waiting') return;

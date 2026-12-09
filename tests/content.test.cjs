@@ -45,17 +45,19 @@ async function page(options = {}) {
   }
   class TestURL extends URL { static createObjectURL(blob) { downloads.push(blob); return 'blob:download'; } static revokeObjectURL() {} }
   const requests = [], resources = options.resources || [];
+  const fullCaption = options.fullCaptionText || require('../browser-core.js').toSrt((options.trackCues?.length ? options.trackCues : [{startTime:0.125,endTime:2,text:'First'},{startTime:3,endTime:5.75,text:'Second'}]).map(c=>({start:c.startTime,end:c.endTime,text:c.text})));
+  const pageLocation = { hostname: options.coursera ? 'www.coursera.org' : 'www.udemy.com', href: 'https://www.coursera.org/learn/test/lecture/one/introduction', pathname: options.coursera ? '/learn/test/lecture/one/introduction' : options.preview ? '/course/test/' : '/course/test/learn/lecture/1' };
   vm.runInNewContext(fs.readFileSync(require.resolve('../content.js'), 'utf8'), {
     SubtitleCore: core, BrowserSubtitleCore: require('../browser-core.js'), CourseraSubtitleSource: require('../coursera-core.js'), NaraNarration: require('../narration.js'), URL: TestURL, Blob, AbortSignal,
-    fetch: async (url, init) => { fetched.push({url, init}); return { ok: !options.denied, text: async () => 'WEBVTT\n\n00:00:00.125 --> 00:00:02.000\nFirst\n\n00:00:03.000 --> 00:00:05.750\nSecond' }; },
-    PreviewSubtitleSource: require('../preview-core.js'), performance: { getEntriesByType: () => resources, now: () => 100 }, PerformanceObserver: class { constructor(fn){resourceObserver=fn;} observe() {} }, document, window: { addEventListener() {} }, location: { hostname: options.coursera ? 'www.coursera.org' : 'www.udemy.com', href: 'https://www.coursera.org/learn/test/lecture/one/introduction', pathname: options.coursera ? '/learn/test/lecture/one/introduction' : options.preview ? '/course/test/' : '/course/test/learn/lecture/1' }, Date: class extends Date {static now(){return now;}}, innerHeight: 800, queueMicrotask,
+    fetch: async (url, init) => { fetched.push({url, init}); if(options.deferFetch && fetched.length===1) await new Promise(resolve=>{options.releaseFetch=resolve;}); return { ok: !options.denied, json:async()=>String(url).includes('/courses/')?{id:123}:{asset:{captions:[{locale_id:'en_US',url:'https://vtt-cf.udemycdn.com/123/en_US/full.vtt'}]}}, text: async () => fullCaption }; },
+    PreviewSubtitleSource: require('../preview-core.js'), performance: { getEntriesByType: () => resources, now: () => 100 }, PerformanceObserver: class { constructor(fn){resourceObserver=fn;} observe() {} }, document, window: { addEventListener() {} }, location: pageLocation, Date: class extends Date {static now(){return now;}}, innerHeight: 800, queueMicrotask,
     innerWidth: 1200,
     setInterval(fn) { interval = fn; }, setTimeout(fn, delay) { fn.delay = delay; timers.push(fn); return fn; }, clearTimeout(fn) { const i = timers.indexOf(fn); if (i >= 0) timers.splice(i, 1); },
     chrome: { runtime: { onMessage: { addListener() {} }, async sendMessage(message) {
       requests.push(message);
       if (message.type === 'FETCH_CAPTION' && options.captionFailures > 0) { options.captionFailures--; return {ok:false,error:'Expired caption link'}; }
       if (message.type === 'GET_WIDGET_POSITION') return {ok:true,position:options.widgetPosition};
-      if (message.type === 'FETCH_CAPTION') return { ok: true, text: 'WEBVTT\n\n00:00:00.125 --> 00:00:02.000\nFirst\n\n00:00:03.000 --> 00:00:05.750\nSecond' };
+      if (message.type === 'FETCH_CAPTION') return { ok: true, text: fullCaption };
       if (message.type === 'GET_PREFERENCES') return { ok: true, preferences: { autoTranslate: !!options.autoTranslate, ...options.preferences } };
       if (message.type === 'GET_PROVIDER') return { ok: true, provider: 'browser', browserModel: 'flash-lite' };
       if (message.type === 'WEB_START') return { ok: true, id: 'job' };
@@ -66,10 +68,62 @@ async function page(options = {}) {
   await flush(); interval(); await flush();
   return { get video(){return activeVideo;}, hideVideo(){savedVideo=activeVideo;activeVideo=null;}, restoreVideo(){activeVideo=savedVideo;}, closePreview(){previewOpen=false;activeVideo=null;}, async tick(ms=1100){now+=ms;interval();await flush();}, selectPreview(label){previewLabel=label;selectedPreview=label;}, replaceVideo(){const replacement=new Element('video');Object.assign(replacement,{currentSrc:activeVideo.currentSrc,paused:activeVideo.paused,currentTime:activeVideo.currentTime,textTracks:[],pause(){this.paused=true;}});activeVideo=replacement;}, nodes, requests, downloads, fetched, documentEvents, timers, interval, get captionWrites() { return captionWrites; }, setState(value) { state = value; },
     observeResources(entries){resourceObserver({getEntries:()=>entries});},
+    nextLesson(number) { pageLocation.pathname='/course/test/learn/lecture/'+number; activeVideo.currentSrc='lecture'+number+'.mp4'; },
+    async pollJob() { const index=timers.findIndex(fn=>fn.delay===1500); if(index>=0) timers.splice(index,1)[0](); await flush(); },
     find: text => nodes.find(n => n.tag === 'button' && n.textContent === text), notice: nodes.find(n => n.id === 'translation-notice'),
     async poll() { timers.shift()?.(); await flush(); }
   };
 }
+
+test('next lecture starts without waiting for the previous background translation timer', async () => {
+  const app=await page({autoTranslate:true});
+  await app.tick(2000);
+  assert.equal(app.requests.filter(r=>r.type==='WEB_START').length,1);
+  app.nextLesson(2); await app.tick(); await app.tick(2000);
+  assert.equal(app.requests.filter(r=>r.type==='WEB_START').length,2);
+  // Finish the old suspended loop: it must not release the newer lesson lock.
+  await app.pollJob(); await app.tick(3000); await app.tick(3000);
+  assert.equal(app.requests.filter(r=>r.type==='WEB_START').length,2);
+  app.setState('done'); await app.pollJob(); await app.tick();
+  assert.equal(app.notice.dataset.state,'ready');
+});
+
+test('Udemy automatically obtains every caption from lecture metadata when the player has no loaded cues', async()=>{
+ const app=await page({autoTranslate:true,trackCues:[]});await app.tick(2000);
+ const start=app.requests.find(r=>r.type==='WEB_START');assert.ok(start);
+ assert.equal(start.cues.length,2);assert.equal(start.cues.at(-1).end,5.75);
+ assert.equal(app.requests.filter(r=>r.type==='FETCH_CAPTION').length,1);
+});
+
+test('a partial Udemy live track never substitutes for the full lecture SRT', async()=>{
+ const full='1\n00:00:00,125 --> 00:00:02,000\nFirst\n\n2\n00:00:03,000 --> 00:00:05,750\nSecond\n';
+ const app=await page({autoTranslate:true,trackCues:[{startTime:0.125,endTime:2,text:'First'}],fullCaptionText:full});await app.tick(2000);
+ const start=app.requests.find(r=>r.type==='WEB_START');assert.equal(start.cues.length,2);
+ assert.equal(start.cues.at(-1).text,'Second');
+ assert.equal(app.requests.filter(r=>r.type==='FETCH_CAPTION').length,1);
+});
+
+test('completed first lecture automatically translates the next lecture exactly once', async () => {
+  const app=await page({autoTranslate:true}); await app.tick(2000);
+  app.setState('done'); await app.pollJob();
+  app.nextLesson(2); await app.tick(); await app.tick(2000);
+  assert.equal(app.requests.filter(r=>r.type==='WEB_START').length,2);
+  await app.pollJob(); await app.tick(4000);
+  assert.equal(app.requests.filter(r=>r.type==='WEB_START').length,2);
+  assert.equal(app.notice.dataset.state,'ready');
+});
+
+test('a slow old subtitle discovery cannot block the next lecture or overwrite its translation', async () => {
+  const options={autoTranslate:true,coursera:true,deferFetch:true};
+  const app=await page(options); await app.tick(2000);
+  assert.equal(app.fetched.length,1); assert.equal(app.requests.filter(r=>r.type==='WEB_START').length,0);
+  app.nextLesson(2); await app.tick(); await app.tick(2000);
+  assert.equal(app.requests.filter(r=>r.type==='WEB_START').length,1);
+  app.setState('done'); await app.pollJob();
+  options.releaseFetch(); await flush(); await app.tick(3000);
+  assert.equal(app.requests.filter(r=>r.type==='WEB_START').length,1);
+  assert.equal(app.notice.dataset.state,'ready');
+});
 
 test('late preview captions restart automatic discovery after the initial retry window without duplicate jobs',async()=>{
   const app=await page({preview:true,autoTranslate:true});

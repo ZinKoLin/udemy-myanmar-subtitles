@@ -3,8 +3,9 @@
   let imported = false, visible = true, lastScan = 0, ownedTrack = null, lastCaptionIndex = -1, discovering = null;
   let browserJobId = null, waitingForFullSrt = false, renderDirty = true, lastRendered = '', lastMediaCheck = 0, lastVideoBounds = '';
   let preferences = SubtitleCore.preferences(), settingsReady = false, autoBusy = false, autoStarted = false, autoAttempts = 0, nextAutoAt = Date.now() + 1800, mediaSource = '';
+  let lessonEpoch = 0;
   const isCoursera = ['coursera.org', 'www.coursera.org'].includes(location.hostname);
-  let courseraFile = null;
+  let courseraFile = null, udemyFile = null;
   let failedPreviewCaption = '', previewCaptionRefreshes = 0, latePreviewWake = '', completePreviewFile = null;
   const previewSource = PreviewSubtitleSource.create();
   const previewEnglishSetup = PreviewSubtitleSource.createEnglishCaptionSetup();
@@ -388,7 +389,9 @@
     if (waitingForFullSrt && event.target === video) { video.pause(); announcePending(); }
   }, true);
   function reset() {
-    courseraFile = null;
+    lessonEpoch++;
+    autoBusy = false; discovering = null;
+    courseraFile = null; udemyFile = null;
     failedPreviewCaption = ''; previewCaptionRefreshes = 0; latePreviewWake = ''; completePreviewFile = null;
     previewMetadataScan = { at: 0, asset: '', url: '' };
     cancel(); restoreTrack(); cues = []; translations.clear(); clearReady(); imported = false; file.value = ''; fileName.textContent = 'No file selected.'; lastCaptionIndex = -1;
@@ -523,7 +526,7 @@
       // A live TextTrack/transcript can contain only the currently loaded cues.
       // Wait for the complete preview file instead of translating that fragment.
       if (!found.length) { if (token === generation) status.textContent = 'Preview စာတန်းဖိုင်အပြည့်ကို စောင့်နေပါသည်။ English captions ဖွင့်ထားပါ။ ဖိုင်ရလာလျှင် အလိုအလျောက် ဆက်လုပ်ပါမည်။'; return; }
-    } else found = isCoursera ? await courseraSubtitles() : readTrack();
+    } else found = isCoursera ? await courseraSubtitles() : method.value !== 'api' ? await timedSubtitles() : readTrack();
     if (!found.length) {
       status.textContent = 'Finding English subtitles…';
       for (const track of video.querySelectorAll('track')) {
@@ -565,7 +568,9 @@
       if (!parsed.length) throw new Error('Preview စာတန်းဖိုင် မရသေးပါ။ English captions ဖွင့်ပြီး Find subtitles ပြန်နှိပ်ပါ။');
       return parsed;
     }
-    if (cues.length && cues.every(c => Number.isFinite(c.start) && c.end > c.start)) return cues.slice();
+    if (imported && cues.length && cues.every(c => Number.isFinite(c.start) && c.end > c.start)) return cues.slice();
+    const lessonPath = location.pathname, epoch = lessonEpoch;
+    if (udemyFile?.path === lessonPath) return udemyFile.cues.slice();
     const lecture = location.pathname.match(/\/lecture\/(\d+)/)?.[1];
     const slug = location.pathname.match(/\/course\/([^/]+)/)?.[1];
     if (!lecture || !slug) throw new Error('Open a Udemy lecture or import its original SRT file.');
@@ -583,6 +588,7 @@
     if (!reply?.ok) throw new Error(reply?.error || 'Could not download the original captions. Import the .srt / .vtt file.');
     const parsed = SubtitleCore.parseSubtitles(reply.text);
     if (!parsed.length) throw new Error('Udemy returned no timestamped captions. Import the original .srt / .vtt file.');
+    if (epoch === lessonEpoch && lessonPath === location.pathname) udemyFile = { path: lessonPath, cues: parsed };
     return parsed;
   }
   async function translateBrowser() {
@@ -630,7 +636,9 @@
   }
   async function translateCurrent() {
     if (running) return;
+    const epoch = lessonEpoch;
     const provider = await chrome.runtime.sendMessage({ type: 'GET_PROVIDER' });
+    if (epoch !== lessonEpoch) return;
     if (!provider?.ok) throw new Error('Could not load translation settings. Reload this lecture.');
     if (running) return;
     showMethod(provider.provider);
@@ -725,21 +733,22 @@
       }
     }
     if (!settingsReady || !preferences.autoTranslate || autoStarted || autoBusy || imported || running || discovering || !video || Date.now() < nextAutoAt) return;
-    autoBusy = true;
+    const attempt = { epoch: lessonEpoch };
+    autoBusy = attempt;
     const lesson = sourceUrl, currentVideo = video;
     try {
       await ensureEnglish();
-      if (sourceUrl !== lesson || video !== currentVideo) return;
+      if (attempt.epoch !== lessonEpoch || sourceUrl !== lesson || video !== currentVideo) return;
       if (!cues.length) await discover();
-      if (sourceUrl !== lesson || video !== currentVideo || !preferences.autoTranslate || autoStarted) return;
+      if (attempt.epoch !== lessonEpoch || sourceUrl !== lesson || video !== currentVideo || !preferences.autoTranslate || autoStarted) return;
       if (cues.length) { autoStarted = true; await translateCurrent(); }
       else {
         autoAttempts++;
         nextAutoAt = Date.now() + 5000;
         if (autoAttempts >= 3) autoStarted = true;
       }
-    } catch (error) { autoStarted = true; status.textContent = error.message; }
-    finally { autoBusy = false; }
+    } catch (error) { if (attempt.epoch === lessonEpoch) { autoStarted = true; status.textContent = error.message; } }
+    finally { if (autoBusy === attempt) autoBusy = false; }
   }
   document.addEventListener('scroll', () => { renderDirty = true; }, true);
   document.addEventListener('fullscreenchange', () => { renderDirty = true; });

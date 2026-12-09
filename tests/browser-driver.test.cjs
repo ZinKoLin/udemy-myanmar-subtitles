@@ -8,14 +8,20 @@ async function driver(options = {}) {
   let generatingActive = !!options.generating, busyReports = 0;
   let submittedPrompt = '', retryMenu = false, retries = 0, chatRecoveries = 0;
   const fileList = [];
-  const task = { id: options.truncated ? '1234567890abcdef1234567890abcdef' : 'job', expectedEmail: 'pro@example.com', accountIndex: 2, browserModel: options.model || 'argon-medium', srt: '1\n00:00:00,000 --> 00:00:02,000\nHello\n', prompt: 'Translate the whole file. BEGIN_job END_job' };
+  const task = { id: options.truncated || options.describedAttachment ? '1234567890abcdef1234567890abcdef' : 'job', expectedEmail: 'pro@example.com', accountIndex: 2, browserModel: options.model || 'argon-medium', srt: '1\n00:00:00,000 --> 00:00:02,000\nHello\n', prompt: 'Translate the whole file. BEGIN_job END_job' };
   task.prompt = `Translate the whole file.\nBEGIN_${task.id}\nEND_${task.id}`;
   if (options.workerRecovery) task.recovery=true;
   if (options.resumeRecovery) { state='waiting'; task.recovery=true; task.delivery={phase:'claimed'}; task.repair=false; task.responseId='job_chat1'; task.deliveryPrompt='Translate all fragments. BEGIN_job_chat1 END_job_chat1'; task.recoverySrt=task.srt; }
   if (options.missingChat) { task.conversationUrl = 'https://gemini.google.com/u/2/app/deleted-chat'; task.chatProbe = !options.noProbe; }
+  if (options.changedChat) { task.conversationUrl = 'https://gemini.google.com/u/2/app/previous'; task.recovery = true; }
   const element = label => ({ style: {}, textContent: '', isConnected: false, getAttribute: name => name === 'aria-label' ? label : null, getClientRects: () => [{}], classList: { contains: () => false }, focus() {}, dispatchEvent() {} });
   let box = element('Enter a prompt for Gemini');
-  const composer = { textContent: '', querySelectorAll(selector) { if (!options.truncated || !this.textContent) return []; const chip = element(); chip.textContent = this.textContent; return selector.includes('.gem-attachment-text') ? [chip] : []; } };
+  const composer = { textContent: '', querySelectorAll(selector) {
+    if ((!options.truncated && !options.describedAttachment) || !this.textContent) return [];
+    const chip = element(); chip.textContent = this.textContent;
+    if(options.describedAttachment) chip.getAttribute=name=>name==='aria-describedby'?'attachment-fullname':null;
+    return selector.includes('.gem-attachment-text') ? [chip] : [];
+  } };
   box.closest = () => composer;
   if (options.paragraphs) { let rendered = ''; Object.defineProperty(box,'innerText',{get:()=>rendered}); Object.defineProperty(box,'textContent',{get:()=>rendered.replace(/\n/g,''),set:value=>{rendered=value;}}); }
   if (options.staleDraft) { box.textContent = 'Old generated prompt. BEGIN_old END_old'; task.ownedDrafts = [{responseId:'old',fileBase:'udemy-old',hash:require('node:crypto').createHash('sha256').update(box.textContent).digest('hex')}]; }
@@ -33,11 +39,11 @@ async function driver(options = {}) {
   const redo = element('Redo'); redo.click = () => { retryMenu = true; };
   const again = element(); again.textContent = 'Try again'; again.click = () => { retries++; retryMenu = false; response = ''; };
   const body = { textContent: '' };
-  const input = { accept: '.txt,.srt', getAttribute(name) { return name === 'accept' ? this.accept : null; }, dispatchEvent() { uploads++; body.textContent = fileList.at(-1)?.name || ''; composer.textContent = options.truncated ? body.textContent.slice(0,10) + '...' + body.textContent.slice(-14,-4) : options.baseOnly ? body.textContent.replace('.srt','') : body.textContent; } };
+  const input = { accept: '.txt,.srt', getAttribute(name) { return name === 'accept' ? this.accept : null; }, dispatchEvent() { uploads++; if(options.ignoreUpload)return; body.textContent = fileList.at(-1)?.name || ''; composer.textContent = options.describedAttachment ? 'SRT\nudemy-1234...abcdef (1)' : options.truncated ? body.textContent.slice(0,10) + '...' + body.textContent.slice(-14,-4) : options.baseOnly ? body.textContent.replace('.srt','') : body.textContent; } };
   Object.defineProperty(input, 'files', { set(value) { fileList.push(...value); } });
   const context = vm.createContext({
     crypto: { randomUUID: () => 'test-client', subtle: { digest: async (_, data) => require('node:crypto').createHash('sha256').update(data).digest() } }, TextEncoder,
-    location: { hash: '#udemy-srt=job', href: options.accountUrl || (options.missingChat ? 'https://gemini.google.com/u/2/app' : undefined) },
+    location: { hash: '#udemy-srt=job', href: options.accountUrl || (options.changedChat ? 'https://gemini.google.com/u/2/app/chosen' : options.missingChat ? 'https://gemini.google.com/u/2/app' : undefined) },
     Date: class extends Date { static now() { return now; } },
     getComputedStyle: () => ({ visibility: 'visible' }),
     setInterval(fn) { tick = fn; timerActive = true; return 1; }, clearInterval() { timerActive = false; },
@@ -45,6 +51,7 @@ async function driver(options = {}) {
     Event: class {}, InputEvent: class {}, File: require('node:buffer').File,
     DataTransfer: class { constructor() { this.files = []; this.items = { add: file => this.files.push(file) }; } },
     document: {
+      getElementById(id) { return id==='attachment-fullname' ? {textContent:`udemy-${options.foreignDescription ? '12340000000000000000000000abcdef' : task.id} (1).srt`} : null; },
       body, createElement: () => element(), documentElement: { append(e) { e.isConnected = true; } },
       execCommand(command, ui, text) { if (command === 'insertText') box.textContent = text; if (command === 'delete') box.textContent = ''; return true; },
       querySelectorAll(selector) {
@@ -66,6 +73,8 @@ async function driver(options = {}) {
     chrome: { runtime: { id: 'test', onMessage: { addListener(fn) { wake = fn; } }, async sendMessage(message) {
       if (message.type === 'WEB_ACCOUNT') { options.accountReports?.push(message.email); return {ok:true,adopted:true,changed:false}; }
       if (message.type === 'WEB_TASK') return { ok: true, ...task, state };
+      if (message.type === 'WEB_INLINE') { task.inline=true; task.deliveryPrompt=task.prompt+'\nSOURCE_SRT\n'+task.srt; return {ok:true,claimed:true,prompt:task.deliveryPrompt}; }
+      if (message.type === 'WEB_CHAT_CHANGED') { chatRecoveries++; task.conversationUrl=message.targetUrl; task.responseId='job_switch1'; task.prompt='Translate all fragments. BEGIN_job_switch1 END_job_switch1'; state='ready'; return {ok:true,claimed:true}; }
       if (message.type === 'WEB_DELIVERY') { if(message.stage==='ack')task.delivery.phase='submitted'; return {ok:true,claimed:true}; }
       if (message.type === 'WEB_CHAT_MISSING') { chatRecoveries++; task.conversationUrl='https://gemini.google.com/u/2/app'; task.chatProbe=false; task.responseId='job_chat1'; task.prompt='Translate all fragments. BEGIN_job_chat1 END_job_chat1'; state='ready'; return {ok:true,claimed:true}; }
       if (message.type === 'WEB_BUSY') { busyReports++; return {ok:true}; }
@@ -90,6 +99,41 @@ test('browser uploads exactly one complete SRT and waits for a stable complete m
   await app.poll('BEGIN_job\ncomplete\nEND_job'); assert.equal(app.result, undefined);
   await app.poll(); assert.equal(app.result, undefined);
   await app.poll(); assert.equal(app.result, 'BEGIN_job\ncomplete\nEND_job');
+});
+
+test('a dead Gemini uploader falls back to the entire SRT in one prompt without repeat uploads', async () => {
+  const app=await driver({ignoreUpload:true,workerRecovery:true});
+  assert.equal(app.failure,undefined); assert.equal(app.uploads,1); assert.equal(app.clicks,1);
+  assert.ok(app.task.deliveryPrompt.includes(app.task.srt));
+  await app.poll('BEGIN_job\ncomplete\nEND_job');await app.poll();await app.poll();
+  assert.equal(app.result,'BEGIN_job\ncomplete\nEND_job');
+  assert.equal(app.uploads,1);assert.equal(app.clicks,1);
+});
+
+test('Gemini short chip labels and duplicate suffix use the full accessible filename without another upload', async () => {
+  const app=await driver({describedAttachment:true,primaryUploader:true});
+  assert.equal(app.failure,undefined); assert.equal(app.uploads,1); assert.equal(app.clicks,1);
+  await app.poll(`BEGIN_${app.task.id}\ncomplete\nEND_${app.task.id}`); await app.poll(); await app.poll();
+  await app.nextJob();
+  assert.equal(app.failure,undefined); assert.equal(app.uploads,2); assert.equal(app.clicks,2);
+});
+
+test('a colliding short attachment label never substitutes for another full filename', async () => {
+  const app=await driver({describedAttachment:true,foreignDescription:true});
+  assert.equal(app.clicks,0); assert.equal(app.uploads,2);
+  assert.match(app.failure,/SRT attachment/);
+});
+
+test('chat navigation waits for a stable destination then sends once with fresh response markers', async () => {
+  const app=await driver({changedChat:true});
+  assert.equal(app.uploads,0);
+  await app.poll(); await app.poll(); await app.poll();
+  assert.equal(app.failure,undefined); assert.equal(app.chatRecoveries,1);
+  assert.equal(app.uploads,1); assert.equal(app.clicks,1);
+  await app.poll(); await app.poll();
+  assert.equal(app.uploads,1); assert.equal(app.clicks,1);
+  await app.poll('BEGIN_job_switch1\ncomplete\nEND_job_switch1'); await app.poll(); await app.poll();
+  assert.equal(app.result,'BEGIN_job_switch1\ncomplete\nEND_job_switch1');
 });
 
 test('Gemini document uploader wins over obsolete generic inputs on the next lecture', async () => {
@@ -306,8 +350,8 @@ test('a settled missing-chat redirect automatically recovers before uploading, t
  await app.nextJob(); assert.equal(app.uploads,2); assert.equal(app.chatRecoveries,1);
 });
 
-test('loading, unrelated New chat and genuine drafts never trigger missing-chat recovery', async () => {
- for(const options of [{loading:true},{noProbe:true},{userDraft:'My own draft'}]) {
+test('loading and genuine drafts never trigger missing-chat recovery', async () => {
+ for(const options of [{loading:true},{userDraft:'My own draft'}]) {
   const app=await driver({missingChat:true,...options});await app.poll();await app.poll();
   assert.equal(app.chatRecoveries,0);assert.equal(app.uploads,0);if(options.userDraft)assert.equal(app.draft,'My own draft');
  }

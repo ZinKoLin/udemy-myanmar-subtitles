@@ -1,4 +1,4 @@
-"""Loopback-only Nara speech helper. Reuses the existing recap model; never downloads it."""
+"""Loopback-only Nara helper using the model installed beside this extension."""
 from __future__ import annotations
 
 import argparse
@@ -63,7 +63,7 @@ class SpeechCache:
         if self.engine is None:
             model = self.recap / "models" / "nara-mini-v1"
             if not (model / "synthesize.py").is_file():
-                raise RuntimeError("Nara model not found in the selected recap project.")
+                raise RuntimeError("Nara model missing. Run Setup-Nara.bat first.")
             os.environ.setdefault("HF_HUB_OFFLINE", "1")
             app = self.recap / "app"
             sys.path.insert(0, str(app))

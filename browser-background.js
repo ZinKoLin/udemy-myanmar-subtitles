@@ -8,6 +8,7 @@ function webSerial(action) {
 }
 async function webRead() { return (await chrome.storage.local.get(webJobKey))[webJobKey]; }
 async function webSave(job) { await chrome.storage.local.set({ [webJobKey]: job }); }
+function webPrompt(job) { return job.repairs ? BrowserSubtitleCore.repairPrompt(job) : job.inline ? BrowserSubtitleCore.inlinePrompt(job) : BrowserSubtitleCore.prompt(BrowserSubtitleCore.responseId(job), job.cues.length); }
 async function webRememberDraft(job, prompt, responseId) {
   const saved = (await chrome.storage.local.get('geminiOwnedDrafts')).geminiOwnedDrafts || [];
   const hash = await digest(prompt.replace(/\s+/g, ' ').trim());
@@ -74,7 +75,14 @@ async function webHandle(message, sender) {
     const index = path ? Number(path[1] || 0) : -1;
     const email = typeof message.email === 'string' ? message.email.trim().toLowerCase() : '';
     if (!path || !current || index !== Number(current[1] || 0) || index > 20 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { adopted: false };
-    if (saved.geminiAccountIndex === index && saved.geminiAccountEmail === email) return { adopted: true, changed: false };
+    if (saved.geminiAccountIndex === index && saved.geminiAccountEmail === email) {
+      const job = await webRead();
+      const chatUrl = webChatUrl(liveTab.url, index);
+      if (session.tabId === sender.tab.id && chatUrl && (!job || ['done', 'error', 'cancelled'].includes(job.state))) {
+        await chrome.storage.local.set({ geminiBrowserSession: { ...session, chatUrl } });
+      }
+      return { adopted: true, changed: false };
+    }
     const history = (Array.isArray(saved.geminiAccountSessions) ? saved.geminiAccountSessions : []).filter(x => x.email !== session.email || x.accountIndex !== session.accountIndex);
     history.push(session);
     const previous = history.find(x => x.email === email && x.accountIndex === index);
@@ -150,9 +158,11 @@ async function webHandle(message, sender) {
         } catch { /* Reopen the saved conversation when its tab has been closed. */ }
       }
       if (!tab) tab = await chrome.tabs.create({ url: chatUrl + '#udemy-srt=' + id, active: true });
+      job.inline = !!(sameAccount && savedSession.preferInline);
+      if (job.inline) BrowserSubtitleCore.inlinePrompt(job);
       job.geminiTab = tab.id; job.conversationUrl = chatUrl; job.chatProbe = !reused && !!webConversation(chatUrl, geminiAccountIndex); job.state = 'ready'; job.status = 'Waiting for Gemini. Keep its tab open; sign in or select Pro if needed.';
       await webSave(job);
-      await chrome.storage.local.set({ geminiBrowserSession: { tabId: tab.id, accountIndex: geminiAccountIndex, email: job.expectedEmail, chatUrl, retiredChatUrl: sameAccount ? savedSession.retiredChatUrl : undefined } });
+      await chrome.storage.local.set({ geminiBrowserSession: { tabId: tab.id, accountIndex: geminiAccountIndex, email: job.expectedEmail, chatUrl, preferInline: job.inline, retiredChatUrl: sameAccount ? savedSession.retiredChatUrl : undefined } });
       try {
         const awake = await chrome.tabs.sendMessage(tab.id, { type: 'BROWSER_JOB_AVAILABLE' });
         if (!awake?.ok && reused) await chrome.tabs.reload(tab.id);
@@ -203,9 +213,23 @@ async function webHandle(message, sender) {
     // Hash ownership is independent of the old, replaceable tab ID.
     const ownedDrafts = ((await chrome.storage.local.get('geminiOwnedDrafts')).geminiOwnedDrafts || []).slice(-16);
     const delivering = job.recovery && job.state === 'waiting' && job.delivery?.phase !== 'submitted';
-    return { id: job.id, state: job.state, conversationUrl: job.conversationUrl, chatProbe: job.chatProbe, repair: !!job.repairs, expectedEmail: job.expectedEmail, accountIndex: job.accountIndex, browserModel: job.browserModel || 'argon-medium', responseId: BrowserSubtitleCore.responseId(job), repairPrompt: job.state === 'repair-ready' ? BrowserSubtitleCore.repairPrompt(job) : undefined, srt: job.state === 'ready' ? (job.protocol === 2 ? BrowserSubtitleCore.taggedSrt(job.cues) : job.srt) : undefined, prompt: job.state === 'ready' ? BrowserSubtitleCore.prompt(BrowserSubtitleCore.responseId(job), job.cues.length) : undefined, recoverySrt: delivering && !job.repairs ? BrowserSubtitleCore.taggedSrt(job.cues) : undefined, deliveryPrompt: delivering ? (job.repairs ? BrowserSubtitleCore.repairPrompt(job) : BrowserSubtitleCore.prompt(BrowserSubtitleCore.responseId(job), job.cues.length)) : undefined, recovery: job.recovery, delivery: job.delivery, ownedDrafts, error: job.error };
+    return { id: job.id, state: job.state, inline: !!job.inline, conversationUrl: job.conversationUrl, chatProbe: job.chatProbe, repair: !!job.repairs, expectedEmail: job.expectedEmail, accountIndex: job.accountIndex, browserModel: job.browserModel || 'argon-medium', responseId: BrowserSubtitleCore.responseId(job), repairPrompt: job.state === 'repair-ready' ? BrowserSubtitleCore.repairPrompt(job) : undefined, srt: job.state === 'ready' ? (job.protocol === 2 ? BrowserSubtitleCore.taggedSrt(job.cues) : job.srt) : undefined, prompt: job.state === 'ready' ? webPrompt(job) : undefined, recoverySrt: delivering && !job.repairs ? BrowserSubtitleCore.taggedSrt(job.cues) : undefined, deliveryPrompt: delivering ? webPrompt(job) : undefined, recovery: job.recovery, delivery: job.delivery, ownedDrafts, error: job.error };
   }
   if (message.id !== job.id) throw new Error('Stale Gemini response.');
+  if (['WEB_SENT', 'WEB_REPAIR_SENT'].includes(message.type) && message.responseId && message.responseId !== BrowserSubtitleCore.responseId(job)) return { ignored: true };
+  if (message.type === 'WEB_CHAT_CHANGED' && job.recovery && ['ready', 'repair-ready', 'waiting'].includes(job.state)) {
+    const session = (await chrome.storage.local.get('geminiBrowserSession')).geminiBrowserSession;
+    const current = webChatUrl((await chrome.tabs.get(job.geminiTab)).url, job.accountIndex);
+    if (!current || current !== message.targetUrl || current === job.conversationUrl || message.conversationUrl !== job.conversationUrl || session?.tabId !== job.geminiTab || session.chatUrl !== job.conversationUrl || session.email !== job.expectedEmail || !job.cues?.length) return { claimed: false };
+    job.chatSwitches = (job.chatSwitches || 0) + 1;
+    job.repairs = 0; job.state = 'ready'; job.srt = BrowserSubtitleCore.toSrt(job.cues);
+    delete job.delivery; delete job.errorRetries; delete job.retryAt;
+    job.conversationUrl = current; job.chatProbe = false; job.updated = Date.now();
+    job.status = 'ရွေးထားသော Gemini chat တွင် စာတန်းအပြည့်ကို ဆက်ဘာသာပြန်နေပါသည်။';
+    await chrome.storage.local.set({ geminiBrowserSession: { ...session, chatUrl: current } });
+    await webSave(job);
+    return { claimed: true };
+  }
   if (message.type === 'WEB_BUSY' && ['ready', 'repair-ready'].includes(job.state)) {
     const status = 'Gemini ၏ အရင်အဖြေ ပြီးသည်အထိ စောင့်နေပါသည်။ လက်ရှိ SRT ကို ထပ်မပို့သေးပါ။';
     if (job.status !== status) { job.status = status; await webSave(job); }
@@ -231,7 +255,7 @@ async function webHandle(message, sender) {
   }
   if (message.type === 'WEB_SENT' && job.state === 'ready') {
     if (job.recovery) {
-      await webRememberDraft(job, BrowserSubtitleCore.prompt(BrowserSubtitleCore.responseId(job), job.cues.length), BrowserSubtitleCore.responseId(job));
+      await webRememberDraft(job, webPrompt(job), BrowserSubtitleCore.responseId(job));
       job.delivery = { phase: 'claimed', uploads: 0, sends: 0, clientId: message.clientId, leaseUntil: Date.now() + 120000 };
     }
     job.state = 'waiting'; job.srt = ''; job.status = 'The whole SRT is being translated in Gemini. Waiting for the complete reply…'; job.updated = Date.now(); await webSave(job); return { claimed: true };
@@ -253,6 +277,21 @@ async function webHandle(message, sender) {
     else throw new Error('Unknown delivery stage.');
     job.status = message.stage === 'ack' ? 'SRT ပို့ပြီးပါပြီ။ Gemini ပြန်စာအပြည့်ကို စောင့်နေပါသည်။' : 'SRT ဖိုင်တင်မှုနှင့် ပို့ပြီးကြောင်း အတည်ပြုနေပါသည်။';
     job.updated = Date.now(); await webSave(job); return { claimed: true, delivery };
+  }
+  if (message.type === 'WEB_INLINE' && job.recovery && job.state === 'waiting' && !job.repairs) {
+    if (message.responseId !== BrowserSubtitleCore.responseId(job)) return { claimed: false };
+    const delivery = job.delivery;
+    if (!delivery || delivery.phase === 'submitted' || delivery.sends || (delivery.clientId !== message.clientId && delivery.leaseUntil > Date.now())) return { claimed: false };
+    const current = webChatUrl((await chrome.tabs.get(job.geminiTab)).url, job.accountIndex);
+    if (current !== job.conversationUrl) return { claimed: false };
+    const prompt = BrowserSubtitleCore.inlinePrompt(job);
+    job.inline = true;
+    const session = (await chrome.storage.local.get('geminiBrowserSession')).geminiBrowserSession;
+    if (session?.tabId === job.geminiTab && session.email === job.expectedEmail) await chrome.storage.local.set({ geminiBrowserSession: { ...session, preferInline: true } });
+    await webRememberDraft(job, prompt, BrowserSubtitleCore.responseId(job));
+    job.status = 'Gemini ဖိုင်တင်မှု မအောင်မြင်သဖြင့် SRT အပြည့်ကို စာသားအဖြစ် တစ်ကြိမ်ပို့နေပါသည်။';
+    job.updated = Date.now(); await webSave(job);
+    return { claimed: true, prompt };
   }
   if (message.type === 'WEB_RETRY' && job.recovery && job.state === 'waiting') {
     if (message.responseId !== BrowserSubtitleCore.responseId(job)) throw new Error('Stale Gemini retry.');
@@ -282,7 +321,7 @@ async function webHandle(message, sender) {
   return { idle: true };
 }
 function browserMessage(message, sender, respond) {
-  if (sender.id !== chrome.runtime.id || !message || !['WEB_ACCOUNT', 'FETCH_CAPTION', 'GET_PROVIDER', 'SET_PROVIDER', 'SET_BROWSER_MODEL', 'WEB_START', 'WEB_STATUS', 'WEB_CANCEL', 'WEB_TASK', 'WEB_SENT', 'WEB_REPAIR_SENT', 'WEB_BUSY', 'WEB_CHAT_MISSING', 'WEB_DELIVERY', 'WEB_RETRY', 'WEB_RESULT', 'WEB_ERROR'].includes(message.type)) return false;
+  if (sender.id !== chrome.runtime.id || !message || !['WEB_ACCOUNT', 'FETCH_CAPTION', 'GET_PROVIDER', 'SET_PROVIDER', 'SET_BROWSER_MODEL', 'WEB_START', 'WEB_STATUS', 'WEB_CANCEL', 'WEB_TASK', 'WEB_SENT', 'WEB_REPAIR_SENT', 'WEB_BUSY', 'WEB_CHAT_MISSING', 'WEB_CHAT_CHANGED', 'WEB_INLINE', 'WEB_DELIVERY', 'WEB_RETRY', 'WEB_RESULT', 'WEB_ERROR'].includes(message.type)) return false;
   let url; try { url = new URL(sender.url); } catch { return false; }
   const udemy = url.protocol === 'https:' && (url.hostname === 'udemy.com' || url.hostname.endsWith('.udemy.com'));
   const coursera = url.protocol === 'https:' && !url.port && ['coursera.org', 'www.coursera.org'].includes(url.hostname);

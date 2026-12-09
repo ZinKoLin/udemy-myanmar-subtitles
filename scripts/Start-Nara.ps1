@@ -1,7 +1,7 @@
-﻿param([string]$RecapRoot = 'C:\Projects\VideoTools\recap-en-to-mm')
+param([string]$RecapRoot = (Join-Path (Split-Path -Parent $PSScriptRoot) 'nara-runtime'))
 $ErrorActionPreference = 'Stop'
 $bridgeScript = Join-Path $PSScriptRoot 'nara_bridge.py'
-if (-not (Test-Path -LiteralPath (Join-Path $RecapRoot 'models\nara-mini-v1\synthesize.py'))) { throw 'Nara model မတွေ့ပါ။ RecapRoot ကို စစ်ပါ။' }
+if (-not (Test-Path -LiteralPath (Join-Path $RecapRoot 'models\nara-mini-v1\synthesize.py'))) { throw 'Nara model မတွေ့ပါ။ Setup-Nara.bat ကို အရင်ဖွင့်ပါ။' }
 try { $health = Invoke-RestMethod -Uri 'http://127.0.0.1:8766/health' -TimeoutSec 2 } catch { $health = $null }
 if ($health) {
     if ($health.service -eq 'udemy-nara' -and $health.ok) { Write-Output 'Nara အသင့်ဖြစ်ပြီးသားပါ။'; exit 0 }

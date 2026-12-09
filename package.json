@@ -1,6 +1,6 @@
 {
   "name": "udemy-myanmar-subtitles",
-  "version": "0.11.6",
+  "version": "0.11.12",
   "private": true,
   "scripts": {
     "test": "node --test tests/*.test.cjs",

@@ -308,6 +308,26 @@ test('delivery leases, bounded sends and retries survive worker restart', async 
  assert.equal((await retry(id)).ok,false); assert.equal(app.saved.browserSubtitleJob.errorRetries,2);
 });
 
+test('full-SRT inline fallback persists ownership and every cue across worker restart and cannot resend submitted jobs', async () => {
+ let app=setup(); const {id}=await app.send({type:'WEB_START',cues});
+ await app.send({type:'WEB_SENT',id,clientId:'first'},app.gemini);
+ const message={type:'WEB_INLINE',id,responseId:id,clientId:'first'};
+ assert.equal((await app.send({...message,clientId:'other'},app.gemini)).claimed,false);
+ const result=await app.send(message,app.gemini);assert.equal(result.claimed,true);
+ assert.ok(result.prompt.includes(browser.taggedSrt(cues)));
+ assert.match(result.prompt,/SOURCE_SRT/);assert.match(result.prompt,/END_SOURCE_SRT/);
+ const hash=require('node:crypto').createHash('sha256').update(result.prompt.replace(/\s+/g,' ').trim()).digest('hex');
+ assert.ok(app.saved.geminiOwnedDrafts.some(d=>d.hash===hash));
+ app=setup(app.saved);const task=await app.send({type:'WEB_TASK'},app.gemini);
+ assert.equal(task.inline,true);assert.equal(task.deliveryPrompt,result.prompt);
+ await app.send({type:'WEB_DELIVERY',id,responseId:id,stage:'ack',clientId:'first'},app.gemini);
+ assert.equal((await app.send(message,app.gemini)).claimed,false);
+ assert.equal((await app.send({type:'WEB_RESULT',id,responseId:id,raw:jsonReply(id)},app.gemini)).done,true);
+ await app.send({type:'WEB_START',cues:cues.map(c=>({...c,text:c.text+' next'}))});
+ const next=await app.send({type:'WEB_TASK'},app.gemini);
+ assert.equal(next.inline,true);assert.ok(next.prompt.includes('SOURCE_SRT'));assert.ok(next.prompt.includes('next'));
+});
+
 
 test('restarting a pending lecture wakes its existing Gemini adapter without creating another job', async () => {
  const app=setup(); const first=await app.send({type:'WEB_START',cues}); let wakes=0,reloads=0;
@@ -367,6 +387,41 @@ async function missingChatJob() {
  app.context.chrome.tabs.get=async id=>({id,url:'https://gemini.google.com/u/2/app'});
  return {app,id,message:{type:'WEB_CHAT_MISSING',id,conversationUrl:saved.geminiBrowserSession.chatUrl,reason:'redirected-empty'}};
 }
+
+test('manual chat switch resends the whole SRT once, rejects stale replies and reuses the chosen chat', async () => {
+ const app=setup(); const {id}=await app.send({type:'WEB_START',cues});
+ await app.send({type:'WEB_SENT',id},app.gemini);
+ const original=app.saved.browserSubtitleJob.conversationUrl;
+ const targetUrl='https://gemini.google.com/u/2/app/chosen';
+ app.context.chrome.tabs.get=async id=>({id,url:targetUrl});
+ const message={type:'WEB_CHAT_CHANGED',id,conversationUrl:original,targetUrl};
+ assert.equal((await app.send(message,{...app.gemini,tab:{id:100}})).idle,true);
+ assert.equal((await app.send({...message,targetUrl:'https://gemini.google.com/u/3/app/wrong'},app.gemini)).claimed,false);
+ assert.equal((await app.send(message,app.gemini)).claimed,true);
+ assert.equal((await app.send(message,app.gemini)).claimed,false);
+ const task=await app.send({type:'WEB_TASK'},app.gemini);
+ assert.equal(task.state,'ready'); assert.equal(core.parseSubtitles(task.srt).length,2);
+ assert.equal(task.responseId,id+'_switch1'); assert.equal(task.conversationUrl,targetUrl);
+ assert.equal((await app.send({type:'WEB_SENT',id,responseId:id},app.gemini)).ignored,true);
+ assert.equal(app.saved.browserSubtitleJob.state,'ready');
+ await app.send({type:'WEB_SENT',id},app.gemini);
+ assert.equal((await app.send({type:'WEB_RESULT',id,responseId:id,raw:jsonReply(id)},app.gemini)).ignored,true);
+ assert.equal((await app.send({type:'WEB_RESULT',id,responseId:task.responseId,raw:jsonReply(task.responseId)},app.gemini)).done,true);
+ await app.send({type:'WEB_START',cues:cues.map(c=>({...c,text:c.text+' next'}))});
+ assert.equal(app.created,1); assert.equal(app.saved.geminiBrowserSession.chatUrl,targetUrl);
+});
+
+test('same-account chat selection after completion is remembered for the next lecture', async () => {
+ const app=setup(); const {id}=await app.send({type:'WEB_START',cues});
+ await app.send({type:'WEB_SENT',id},app.gemini);
+ await app.send({type:'WEB_RESULT',id,raw:jsonReply(id)},app.gemini);
+ const targetUrl='https://gemini.google.com/u/2/app/selected-after-done';
+ app.context.chrome.tabs.get=async id=>({id,url:targetUrl});
+ await app.send({type:'WEB_ACCOUNT',email:'pro@example.com'},{...app.gemini,url:targetUrl});
+ assert.equal(app.saved.geminiBrowserSession.chatUrl,targetUrl);
+ await app.send({type:'WEB_START',cues:cues.map(c=>({...c,text:c.text+' next'}))});
+ assert.equal(app.created,1); assert.equal(app.saved.browserSubtitleJob.conversationUrl,targetUrl);
+});
 
 test('missing chat recovery survives restart, resends every original cue with fresh markers, and pins only the replacement chat', async () => {
  const {app,id,message}=await missingChatJob();

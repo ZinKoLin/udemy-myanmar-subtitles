@@ -5,7 +5,7 @@ if (-not $OutputDirectory) { $OutputDirectory = $packageRoot }
 $packageManifest = Get-Content -LiteralPath (Join-Path $packageRoot 'manifest.json') -Raw | ConvertFrom-Json
 $packageOutput = Join-Path $OutputDirectory ("udemy-coursera-burmese-subtitles-v{0}.zip" -f $packageManifest.version)
 if (Test-Path -LiteralPath $packageOutput) { throw "Archive already exists: $packageOutput" }
-$packageFiles = @('manifest.json', 'README.md', 'Start-Nara.bat', 'scripts/Start-Nara.ps1', 'scripts/nara_bridge.py')
+$packageFiles = @('manifest.json', 'README.md', 'Setup-Nara.bat', 'Start-Nara.bat', 'scripts/Setup-Nara.ps1', 'scripts/install_nara_model.py', 'scripts/Start-Nara.ps1', 'scripts/nara_bridge.py')
 $packageFiles += @(Get-ChildItem -LiteralPath $packageRoot -File | Where-Object { $_.Extension -in @('.js', '.html', '.css') } | ForEach-Object { $_.Name })
 $packageFiles += @(Get-ChildItem -LiteralPath (Join-Path $packageRoot 'icons') -File | ForEach-Object { 'icons/' + $_.Name })
 $packageFiles = @($packageFiles | Sort-Object -Unique)
